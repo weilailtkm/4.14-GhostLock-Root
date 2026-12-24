@@ -43,7 +43,10 @@
  * disassembly between copy_creds (0x81260d0) and set_security_override. */
 #define X27_COMMIT_CREDS           0xFFFFFF8008126248ULL /* [VERIFIED by code] */
 #define X27_PREPARE_CREDS          0xFFFFFF8008125F08ULL /* [VERIFIED] symbol */
-#define X27_PREPARE_KERNEL_CRED    0ULL                  /* [PENDING] no kallsyms name */
+#define X27_PREPARE_KERNEL_CRED    0xFFFFFF8008126580ULL /* [VERIFIED by code] kmem_cache_alloc(cred_jar); daemon==NULL branch uses init_cred */
+#define X27_OVERRIDE_CREDS         0xFFFFFF80081264D0ULL /* [VERIFIED by code] sets current->cred, returns old */
+#define X27_REVERT_CREDS           0xFFFFFF8008126500ULL /* [VERIFIED by code] */
+#define X27_INIT_CRED              0xFFFFFF800A038520ULL /* [VERIFIED] prepare_kernel_cred(NULL) source */
 #define X27_EXIT_FILES             0xFFFFFF80082FFD88ULL
 #define X27___ALLOC_FD             0xFFFFFF80082FFDD8ULL
 #define X27_DO_DUP2                0xFFFFFF8008300B88ULL

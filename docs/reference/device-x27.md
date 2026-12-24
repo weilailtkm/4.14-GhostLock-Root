@@ -35,7 +35,10 @@
 | 4c | `fdt->open_fds` / `close_on_exec` / `max_fds` | `+0x18` / `+0x10` / `+0x00` | `do_dup2`、`__alloc_fd` |
 | 5 | `struct file`: `f_path.dentry` / `f_inode` / `f_op` / `f_count` | `+0x18` / `+0x20` / `+0x28` / `+0x38` | `do_dentry_open`（`str x21,[x19,#0x20]`、`str x8,[x25,#0x28]!`）、`__fput`、`do_dup2`（`add x9,x1,#0x38`） |
 | 6 | `task->cred` / `task->real_cred` | `+0x6a0` / `+0x850` | `copy_creds`：`ldr x8,[x19,#0x6a0]`、`str x8,[x19,#0x850]`；`commit_creds`：`add x8,x19,#0x850` / `add x9,x19,#0x6a0` + `stlr` |
-| 6b | `commit_creds` 地址 | `0xffffff8008126248` | kallsyms 缺名；位于 `copy_creds`(0x81260d0) 与 `set_security_override`(0x81267f0) 之间，按 `sp_el0` 读 current、写 `+0x850/+0x6a0` 识别 |
+| 6b | `commit_creds` | `0xffffff8008126248` | kallsyms 缺名；按 `sp_el0` 读 current、写 `+0x850/+0x6a0` 识别 |
+| 6c | `prepare_kernel_cred` | `0xffffff8008126580` | kallsyms 缺名；`ldr x0,[cred_jar]; kmem_cache_alloc`，`daemon==0` 分支取 `init_cred` |
+| 6d | `override_creds` / `revert_creds` | `0xffffff80081264D0` / `0xffffff8008126500` | 紧随 commit_creds 之后 |
+| 6e | `init_cred` | `0xffffff800a038520` | `prepare_kernel_cred` 的 `adrp 0xa038000 + 0x520` |
 | 7 | pidhash 常数 | `0x61c8864680b583eb` | `find_task_by_pid_ns`：`mov 0x83eb/0x80b5/0x8646/0x61c8` 拼 64 位乘数 |
 | 7b | `pid_hash`（指针全局） | `0xffffff800a2a21c8` | `find_task_by_pid_ns`：`adrp 0xa2a2000 + ldr [x9,#0x1c8]`；符号表同名 `pid_hash` 一致 |
 | 7c | `pidhash_shift` | `0xffffff800a038314` | `find_task_by_pid_ns`：`adrp 0xa038000; ldr w8,[x8,#0x314]; neg w8` |
