@@ -217,6 +217,34 @@ static inline uint32_t g3_ld32(const unsigned char *p)
     return v;
 }
 
+/* ---- S1 canary payload (no kernel pointers, reject-by-construction) ----
+ * Pattern qword i = 0xAAAA000000000000 | i, then the two family slots
+ * (W+0x08 / W+0x88 low16) are forced to 0x1111 / 0x2222 so do_ip_setsockopt
+ * takes the -EADDRNOTAVAIL branch (never AF_INET=2) by construction.
+ * The 0xAAAA top-16 marker prefix survives the overrides and is what the
+ * checker below uses to assert "no kernel pointer in the canary buffer". */
+static inline void g3_build_canary(unsigned char *buf)
+{
+    unsigned off, b;
+    for (off = 0; off + 8 <= G3_W_SIZE; off += 8) {
+        uint64_t m = 0xAAAA000000000000ULL | (uint64_t)(off >> 3);
+        for (b = 0; b < 8; b++) buf[off + b] = (unsigned char)(m >> (8 * b));
+    }
+    buf[0x08] = 0x11; buf[0x09] = 0x11;   /* family slot 1 != AF_INET */
+    buf[0x88] = 0x22; buf[0x89] = 0x22;   /* family slot 2 != AF_INET */
+}
+
+static inline int g3_canary_check(const unsigned char *buf, const char **why)
+{
+    unsigned off;
+    if ((g3_ld32(buf + 0x08) & 0xFFFFu) == 2u) { *why = "canary family@0x08 == AF_INET"; return -1; }
+    if ((g3_ld32(buf + 0x88) & 0xFFFFu) == 2u) { *why = "canary family@0x88 == AF_INET"; return -1; }
+    for (off = 0; off + 8 <= G3_W_SIZE; off += 8) {
+        if ((g3_ld64(buf + off) >> 48) != 0xAAAAULL) { *why = "canary qword lost 0xAAAA marker prefix"; return -1; }
+    }
+    return 0;
+}
+
 static inline const char *g3_reach(const unsigned char *buf, int fop_off)
 {
     return g3_ld64(buf + G3_T_OFF + fop_off) ? "nonzero" : "zero";

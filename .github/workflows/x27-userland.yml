@@ -31,6 +31,11 @@ jobs:
           set -eux
           gcc -O2 -Wall -Wextra -I src -o /tmp/x27_layout_check src/x27_layout_check.c
           /tmp/x27_layout_check
+      - name: Host compile - X27 S1 canary (never run on runner)
+        run: |
+          set -eux
+          gcc -O2 -Wall -Wextra -I src -o /tmp/x27_canary_host src/x27_canary.c -lpthread
+          echo "host link ok (compile/link check only)"
       - name: Build X27 userland (aarch64, no -static)
         run: |
           set -eux

@@ -32,5 +32,15 @@ int main(void)
            g3_reach(buf, G3_FOPS_ITERATE), g3_reach(buf, G3_FOPS_FSYNC), g3_reach(buf, G3_FOPS_FASYNC));
     printf("  family1_lo16=%#x family2_lo16=%#x (must != 2)\n",
            g3_ld32(buf + 0x08) & 0xFFFF, g3_ld32(buf + 0x88) & 0xFFFF);
+
+    /* S1 canary payload (shared with src/x27_canary.c via g3_layout_x27.h) */
+    {
+        unsigned char cb[G3_W_SIZE];
+        memset(cb, 0, sizeof(cb));
+        g3_build_canary(cb);
+        if (g3_canary_check(cb, &why) != 0) { printf("FAIL: canary %s\n", why); return 1; }
+        printf("PASS: X27 S1 canary payload: family1_lo16=%#x family2_lo16=%#x, all qwords 0xAAAA-prefixed (no kernel ptrs)\n",
+               g3_ld32(cb + 0x08) & 0xFFFF, g3_ld32(cb + 0x88) & 0xFFFF);
+    }
     return 0;
 }

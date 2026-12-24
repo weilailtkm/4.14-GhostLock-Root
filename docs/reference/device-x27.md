@@ -54,12 +54,56 @@
 `real_cred +0x850`、`files +0x860`、`rq->curr +0x8f8` 与两台参考机都不同——OEM 重排成立，
 X27 必须用本表，不能套 Y7s/X70 的常数。
 
+## 1.1 栈窗几何（静态逐帧，G3 窗口）
+
+> 运行时手段在本机不可用：`perf_event_open` 返回 `EACCES`（`perf_event_paranoid=3`），设备没有
+> pstore（`/sys/fs/pstore`、`/proc/pstore` 均不存在），因此窗口落点只能由 `vmlinux.elf` 逐帧推导。
+> 记号：`S_top` = EL0 进入时的内核栈顶（16 KiB 线程栈的 `stack_base + 0x4000`）；
+> `E = S_top - 0x140`（`vectors+0x408: sub sp,sp,#0x140`）。下文偏移以 `E` 或 `W` 为基准。
+
+### 载体 A：IPv4 `MCAST_JOIN_SOURCE_GROUP(46)`，`optlen = 0x108`
+
+| # | 帧 | 地址 | sub sp | 证据（`vmlinux.elf` 反汇编） |
+|---|---|---|---|---|
+| 0 | `vectors+0x408`（EL0 sync） | `0xffffff8008083408` | `0x140` | `sub sp, sp, #0x140` |
+| 1 | `SyS_setsockopt` | `0xffffff8009068a10` | `0x50` | `str x25, [sp, #-0x50]!` |
+| 2 | `sock_common_setsockopt` | `0xffffff8009071c48` | `0x10` | `stp x29, x30, [sp, #-0x10]!` |
+| 3 | `udp_setsockopt` | `0xffffff8009148108` | `0x10` | `stp x29, x30, [sp, #-0x10]!`；`level != 0x11/0x88` → `bl ip_setsockopt` |
+| 4 | `ip_setsockopt` | `0xffffff8009119dc0` | `0x30` | `stp x22, x21, [sp, #-0x30]!`；`cbz w1`（`level=IPPROTO_IP=0`）→ `bl do_ip_setsockopt` |
+| 5 | `do_ip_setsockopt` | `0xffffff8009119e50` | `0x190` | `sub sp, sp, #0x190` |
+
+- 拷贝：`0xffffff800911a0c4 mov w2, #0x108` / `0xffffff800911a0c8 add x0, sp, #0x20` /
+  `bl __arch_copy_from_user`。目标 `do_ip_setsockopt sp+0x20`，所以
+  **`W = S_top - (0x140+0x50+0x10+0x10+0x30+0x190) + 0x20 = E - 0x210`**；
+  线程栈 0x4000 → `W` 页内偏移 **`0x3CB0`**；窗口 `[W, W+0x108)`。
+- 拒绝路径（reject by construction）：拷贝后
+  `0xffffff800911a0e0 ldrh w8, [sp, #0x28]` → `buf+0x08` 须 `== 2`（AF_INET）；
+  `0xffffff800911a0ec ldrh w8, [sp, #0xa8]` → `buf+0x88` 须 `== 2`；
+  任一不等 → `0xffffff800911a9f0 mov w20, #-0x63`（`-EADDRNOTAVAIL = -99`）→ `release_sock` 返回。
+  这两个偏移就是 G3 槽位表里 `W+0x08` / `W+0x88` 的 family 槽。
+
+### 执行线程的 futex 残留：`FUTEX_WAIT_REQUEUE_PI`
+
+| # | 帧 | 地址 | sub sp | 证据 |
+|---|---|---|---|---|
+| 0 | `vectors+0x408`（EL0 sync） | `0xffffff8008083408` | `0x140` | 同上 |
+| 1 | `SyS_futex` | `0xffffff80081d2ae8` | `0x70` | `sub sp, sp, #0x70` |
+| 2 | `do_futex` | `0xffffff80081cf548` | `0x1F0` | `sub sp, sp, #0x1f0`；`str xzr,[sp,#0x58]`（`futex_q`）、`str xzr,[sp,#0xd0]`（`rt_mutex_waiter`） |
+
+- `rt_mutex_waiter` 在 `do_futex sp+0xD0` → 距栈顶 `0x140+0x70+0x1F0-0xD0 = 0x2D0` →
+  **`waiter = E - 0x190 = W + 0x80`**，域 `[W+0x80, W+0xD0)`。
+- 对照：Y7s `W = E - 0x270, waiter = W + 0x90`；X70 `W = E - 0x2A0, waiter = W + 0x90`。
+- X27 的 `waiter` 比 Y7s 提前 0x10：若沿用 Y7s 的 `T = W+0x40`，伪 fops 表的
+  `poll(0x80)` / `unlocked_ioctl(0x88)` 等会落进 waiter 域。X27 改用 **layout A：`T = W+0x08`**
+  （槽位表见 `src/g3_layout_x27.h`）。
+
 ## 2. 未完成项 / 下一步
 
-1. 运行时项 #11、#12：需要 adb。当前主机 5037 端口被 Chimera.exe 占用（`Get-NetTCPConnection`
-   确认 PID 对应 `C:/Program Files (x86)\Chimera\Chimera.exe`），另起 5038 端口看不到设备；
-   关闭 Chimera 后即可补测。
-2. 栈窗几何（阶段 03 前置）：X27 的 `sys_adjtimex` / `do_ip_setsockopt` / `do_ipv6_setsockopt`
-   候选载体落点，需运行时 perf 采样或 pstore 定位，尚未测。
-3. `prepare_kernel_cred` 地址：kallsyms 缺名，需从反汇编定位。
-4. 后续 LKM 阶段需要与 `4.14.117-perf+` 匹配的内核源码树 + X27 完整 kernel config。
+1. ~~运行时项 #11、#12~~ 已补测（见上表第 11、12 行）：shell 下 kallsyms/kptr/dmesg 全不可读，perf 被拒。
+2. ~~栈窗几何~~ 已由静态逐帧推导给出（§1.1）；**运行时未验证**——perf 与 pstore 都不可用，
+   S2「stamp 定位读回」目前没有现成手段，只能靠 `src/x27_canary.c`（S1）先验证编排与拒绝路径。
+3. ~~`prepare_kernel_cred` 地址~~ 已定位（见上表 6c/6d/6e）。
+4. 待上机：S1 canary（`src/x27_canary.c`）——EDEADLK ≤32 次 + IPv4 载体 `-1/EADDRNOTAVAIL`，
+   不写 cred、不挂桥、不造内核指针；需单独确认后再上机（可能触发崩溃/重启）。
+5. 后续 LKM 阶段需要与 `4.14.117-perf+` 匹配的内核源码树 + X27 完整 kernel config
+   （`MODVERSIONS=y`、`MODULE_SIG_FORCE=y`、`MODULE_SIG_SHA512=y` 需处理）。
