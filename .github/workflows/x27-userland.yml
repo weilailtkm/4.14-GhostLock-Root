@@ -13,17 +13,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Cache NDK r27c
+        uses: actions/cache@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
+          path: ~/android-ndk-r27c
+          key: ndk-r27c-linux
       - name: Install NDK r27c
-        run: sdkmanager --install "ndk;27.2.12479018"
+        run: |
+          set -eux
+          if [ ! -d "$HOME/android-ndk-r27c" ]; then
+            curl -fsSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+            unzip -q /tmp/ndk.zip -d "$HOME"
+          fi
+          "$HOME/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
       - name: Build X27 userland (aarch64, no -static)
         run: |
           set -eux
-          NDK="${ANDROID_SDK_ROOT}/ndk/27.2.12479018"
+          NDK="$HOME/android-ndk-r27c"
           CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
           OUT=out; mkdir -p "$OUT"
           FLAGS="--target=aarch64-linux-android24 -O2 -Wall -Wno-unused-function -Wno-unused-variable"
