@@ -94,16 +94,20 @@ static long futex_op(uint32_t *uaddr, int op, uint32_t val, void *timeout,
     return syscall(SYS_futex, uaddr, op, val, timeout, uaddr2, val2);
 }
 
-/* Pure userspace spin: no syscall, no exit.  Used after the stamp / on a hit. */
+/* Pure userspace relax/spin: no syscall, no exit (aarch64: yield, x86 host: pause) */
+static inline void cpu_relax(void)
+{
+#if defined(__aarch64__)
+    __asm__ volatile("yield" ::: "memory");
+#else
+    __asm__ volatile("pause" ::: "memory");
+#endif
+}
+
+/* Used after the stamp / on a hit: this thread must never syscall or exit. */
 static void park_forever(void)
 {
-    for (;;) {
-#if defined(__aarch64__)
-        __asm__ volatile("yield" ::: "memory");
-#else
-        __asm__ volatile("pause" ::: "memory");
-#endif
-    }
+    for (;;) cpu_relax();
 }
 
 /* Startup check of the shared slot table + canary payload (dummy geometry:
@@ -169,13 +173,9 @@ static void *waiter_thread(void *unused)
 
     /* From here to the stamp the only kernel entries allowed on this thread
      * are the futex calls that build the ghost and the stamp itself. */
-    while (atomic_load(&requeue_complete) == 0) {
-        __asm__ volatile("yield" ::: "memory");
-    }
+    while (atomic_load(&requeue_complete) == 0) cpu_relax();
     (void)futex_op(&f_pi_chain, OP_PRIV(FUTEX_UNLOCK_PI), 0, NULL, NULL, 0);
-    while (atomic_load(&owner_chain_done) == 0) {
-        __asm__ volatile("yield" ::: "memory");
-    }
+    while (atomic_load(&owner_chain_done) == 0) cpu_relax();
 
     if (atomic_load(&requeue_complete) != 1 ||
         atomic_load(&waiter_wait_ok) != 1 ||
