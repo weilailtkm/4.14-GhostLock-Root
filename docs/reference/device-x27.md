@@ -44,8 +44,8 @@
 | 9 | RW 别名通道 | **待查** | 需静态搜 OEM 私有映射或找通用替代 |
 | 10 | futex 几何（静态帧） | `futex_wait` 栈帧 `0x130`，`futex_q` 模板落在 `sp+0x00..0x68`；`futex_lock_pi` 栈帧 `0x180` | `futex_wait` / `futex_lock_pi` 入口 `sub sp`、模板 `stp` 到 `[sp]` |
 | 10b | futex 杂项 | `futex_hashsize` 全局：`0xffffff800a00e180`（`futex_init` 写 `[0xa00e000+0x180]`） | `futex_init` |
-| 11 | kptr / kallsyms 可读性 | **待运行时实测** | `kptr_restrict`、`/proc/kallsyms`（adbd 被占，见文末） |
-| 12 | OEM 守护画像 | **待运行时实测** | `ps` / `capsh` |
+| 11 | kptr / kallsyms 可读性 | **shell 全部不可读**：`/proc/kallsyms` Permission denied、`/proc/sys/kernel/kptr_restrict` Permission denied、`dmesg_restrict` Permission denied；`perf_event_paranoid=3`；`ro.build.type=user`、`ro.debuggable=0` | runtime（adb shell uid 2000） |
+| 12 | OEM 守护画像 | shell caps=0（`CapBnd=0xc0`、Seccomp=0、`u:r:shell:s0`）；root 常驻：`vivo_defend`(593)、`vivo_daemon`(965)、`vendor.vivo.hardware.vperf@1.0-service`(784)、`vendor.vivo.hardware.atcmd@1.0-service`(766)、`vivoatcmd`(732)、`vivoem`(752)；`/proc/modules` 可读但地址全零 | runtime（adb shell） |
 
 参考值对比（Y7s / X70 见 `docs/reference/offsets.md`）：X27 的 `task->cred +0x6a0`、
 `real_cred +0x850`、`files +0x860`、`rq->curr +0x8f8` 与两台参考机都不同——OEM 重排成立，
