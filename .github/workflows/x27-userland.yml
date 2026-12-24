@@ -26,6 +26,11 @@ jobs:
             unzip -q /tmp/ndk.zip -d "$HOME"
           fi
           "$HOME/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+      - name: Host self-test: X27 G3 layout invariants
+        run: |
+          set -eux
+          gcc -O2 -Wall -Wextra -I src -o /tmp/x27_layout_check src/x27_layout_check.c
+          /tmp/x27_layout_check
       - name: Build X27 userland (aarch64, no -static)
         run: |
           set -eux
