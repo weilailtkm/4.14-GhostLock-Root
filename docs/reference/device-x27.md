@@ -41,8 +41,8 @@
 | 7c | `pidhash_shift` | `0xffffff800a038314` | `find_task_by_pid_ns`：`adrp 0xa038000; ldr w8,[x8,#0x314]; neg w8` |
 | 8 | `selinux_enabled` | `0xffffff8009a50eb8` | `selinux_is_enabled`：`ldr w8,[0x9a50000+0xeb8]` |
 | 8b | `selinux_enforcing` | `0xffffff8009a50ebc` | `enforcing_setup`：`str w8,[0x9a50000+0xebc]` |
-| 9 | RW 别名通道 | **待查** | 需静态搜 OEM 私有映射或找通用替代 |
-| 10 | futex 几何（静态帧） | `futex_wait` 栈帧 `0x130`，`futex_q` 模板落在 `sp+0x00..0x68`；`futex_lock_pi` 栈帧 `0x180` | `futex_wait` / `futex_lock_pi` 入口 `sub sp`、模板 `stp` 到 `[sp]` |
+| 9 | RW 别名通道 | **待查** | 需静态搜 OEM 私有映射或找通用替代；`/dev/mem` 等入口未测 |
+| 10 | futex / 栈窗几何 | 见 §1.1：IPv4 MCAST 窗口 `W=E-0x210`，`rt_mutex_waiter = E-0x190 = W+0x80` | 逐帧反汇编（perf 被 `perf_event_paranoid=3` 拒绝，运行时未测）；`futex_wait` 帧 `0x130`，`futex_lock_pi` 帧 `0x180` |
 | 10b | futex 杂项 | `futex_hashsize` 全局：`0xffffff800a00e180`（`futex_init` 写 `[0xa00e000+0x180]`） | `futex_init` |
 | 11 | kptr / kallsyms 可读性 | **shell 全部不可读**：`/proc/kallsyms` Permission denied、`/proc/sys/kernel/kptr_restrict` Permission denied、`dmesg_restrict` Permission denied；`perf_event_paranoid=3`；`ro.build.type=user`、`ro.debuggable=0` | runtime（adb shell uid 2000） |
 | 12 | OEM 守护画像 | shell caps=0（`CapBnd=0xc0`、Seccomp=0、`u:r:shell:s0`）；root 常驻：`vivo_defend`(593)、`vivo_daemon`(965)、`vendor.vivo.hardware.vperf@1.0-service`(784)、`vendor.vivo.hardware.atcmd@1.0-service`(766)、`vivoatcmd`(732)、`vivoem`(752)；`/proc/modules` 可读但地址全零 | runtime（adb shell） |

@@ -68,8 +68,25 @@
 #define X27_FUTEX_LOCK_PI_FRAME    0x180ULL /* [VERIFIED] futex_lock_pi sub sp */
 #define X27_FUTEX_HASHSIZE         0xFFFFFF800A00E180ULL /* [VERIFIED] futex_init store */
 
-/* ---- pending (stage 03 prerequisites) -------------------------------- */
-/* stack-window carrier geometry (adjtimex / do_ip_setsockopt / do_ipv6_setsockopt),
- * RW alias channel, OEM daemon profile: see device-x27.md §2. */
+/* ---- stack-window geometry (static disassembly; runtime perf blocked) -- */
+#define X27_S_FRAME_SIZE           0x140ULL /* vectors+0x408 sub sp,#0x140 */
+#define X27_G3_W_SIZE              0x108ULL /* IPv4 MCAST_JOIN_SOURCE_GROUP copy */
+#define X27_IPV4_W_DEPTH           0x210ULL /* W = E - 0x210 (do_ip_setsockopt) */
+#define X27_WAITER_DEPTH           0x190ULL /* rt_mutex_waiter = E - 0x190 */
+#define X27_WAITER_AT_W            0x080ULL /* waiter = W + 0x80, domain [0x80,0xD0) */
+#define X27_DO_FUTEX_FRAME         0x1F0ULL /* contains inlined requeue-pi */
+#define X27_DO_FUTEX_Q_OFF         0x058ULL /* futex_q local: do_futex sp+0x58 */
+#define X27_DO_FUTEX_WAITER_OFF    0x0D0ULL /* rt_mutex_waiter: do_futex sp+0xd0 */
+#define X27_SYS_FUTEX_FRAME        0x070ULL
+#define X27_SYS_SETSOCKOPT_FRAME   0x050ULL
+#define X27_SOCK_COMMON_SS_FRAME   0x010ULL
+#define X27_UDP_SETSOCKOPT_FRAME   0x010ULL
+#define X27_IP_SETSOCKOPT_FRAME    0x030ULL
+#define X27_DO_IP_SETSOCKOPT_FRAME 0x190ULL
+#define X27_DO_IP_COPY_BUF_OFF     0x020ULL /* do_ip_setsockopt sp+0x20 */
+
+/* ---- pending (stage 03) ---------------------------------------------- */
+/* RW alias channel, new slot table for X27 (waiter at W+0x80 overlaps the Y7s
+ * F/T layout): see device-x27.md §1.1/§2. */
 
 #endif /* TARGET_X27_H */
