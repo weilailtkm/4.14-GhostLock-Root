@@ -93,17 +93,155 @@ X27 必须用本表，不能套 Y7s/X70 的常数。
 - `rt_mutex_waiter` 在 `do_futex sp+0xD0` → 距栈顶 `0x140+0x70+0x1F0-0xD0 = 0x2D0` →
   **`waiter = E - 0x190 = W + 0x80`**，域 `[W+0x80, W+0xD0)`。
 - 对照：Y7s `W = E - 0x270, waiter = W + 0x90`；X70 `W = E - 0x2A0, waiter = W + 0x90`。
-- X27 的 `waiter` 比 Y7s 提前 0x10：若沿用 Y7s 的 `T = W+0x40`，伪 fops 表的
-  `poll(0x80)` / `unlocked_ioctl(0x88)` 等会落进 waiter 域。X27 改用 **layout A：`T = W+0x08`**
-  （槽位表见 `src/g3_layout_x27.h`）。
+- X27 的 `waiter` 比 Y7s 提前 0x10，`F`（miscdevice）占 `W+0x20..W+0x40`。
+  **`T = W+0x40`（layout B）**，槽位表见 `src/g3_layout_x27.h`，理由见 §1.3。
+
+### 布局 B（`T = W+0x40`）：为什么不是 `T = W+0x08`
+
+`sched_setattr(tid, SCHED_NORMAL)` 触发的 `rt_mutex_adjust_prio_chain` 会把 waiter
+从 fake_lock 的等待树上擦掉再重插，**触发后**窗口内出现以下写入（§1.3 有指令证据）：
+
+| 窗口地址 | 触发后值 | 说明 |
+|---|---|---|
+| `W+0x08` | `waiter` | `fake_lock.waiters.rb_root.rb_node`（重插：`str x25,[x12]`，x12=lock+8） |
+| `W+0x10` | `waiter` | `rb_leftmost`（`rb_insert_color_cached`: `str x0,[x1,#8]`） |
+| `W+0x30` 外 | — | `*(misc_list) = W+0x38`、`*(W+0x38) = misc_list-8`（rb_erase 写父节点/子节点） |
+| `W+0x80` | `1` | `waiter.tree.parent_color`（RB_BLACK 根） |
+| `W+0x88` | `0` | `waiter.tree.rb_right`（`stp x8,xzr,[x25]`，x8=0） |
+| `W+0x90` | `0` | `waiter.tree.rb_left`（`str xzr,[x25,#0x10]`） |
+| `W+0xC0` | `120` | `waiter.prio := task->prio`（`ldr w10,[x19,#0xa0]`） |
+| `W+0xC8` | `0` | `waiter.deadline := task->dl.deadline`（`ldr x11,[x19,#0x450]`） |
+
+- 旧的 **layout A（`T=W+0x08`）被否决**：`W+0x08` 触发后变成 `waiter` 指针，而 layout A
+  的 `fops.owner` 正落在 `W+0x08`；`misc_open` 对 `fops->owner` 调 `try_module_get`
+  （`ldr x0,[x8]; cbz x0`…`ldr [x0,#0x318]` 原子加减），会读写 `waiter+0x318 = W+0x398`，
+  越出 16 KiB 线程栈顶，直接崩。
+- layout B 把 `owner` 放在 `W+0x40`（触发后恒 0），`try_module_get(NULL)` 不走引用计数；
+  `unlocked_ioctl` 落在 `W+0x88`（= `waiter.tree.rb_right`，触发后 0）→ `ioctl()` 返回
+  `-ENOTTY`（HIT 判据，`vfs_ioctl` `ldr x8,[x8,#0x48]; cbz -> mov x19,#-0x19`）。
+- **毒槽（触发后非零，绝不能调用）**：`poll`（`W+0x80`=1，**禁止 poll/select/epoll**）、
+  `fsync`（`W+0xB8`=fake_lock）、`fasync`（`W+0xC0`=120，仅 `O_ASYNC` 才会碰）。
+- **`mmap` 也绝不能在伪 fd 上调**：X27 的 `mmap_region` 对 `f_op->mmap` **不判空**
+  （`ldr x8,[x25,#0x28]; ldr x8,[x8,#0x58]; blr x8`），NULL 会 BLR 到 0；F在 layout B 下也
+  确实是 NULL。所以 HIT 只能靠 `ioctl -> -ENOTTY`；`read`（`-EINVAL`）可作辅助。
+
+## 1.2 misc 链（G3 写入桥，静态证据）
+
+| 项 | 值 | 证据（`vmlinux.elf`） |
+|---|---|---|
+| `misc_mtx` | `0xffffff800a10dad0` | `misc_open`: `adrp 0xa10d000; add x0,#0xad0; bl mutex_lock` |
+| `misc_list` | `0xffffff800a10daf8` | `misc_open`: `add x23,#0xaf8`；`ldr x22,[x23]`；`cmp x22,x23` 空判 |
+| `miscdevice.list` | `+0x18` | `misc_open`: `mov x24,x22; ldr w8,[x24,#-0x18]!` → `minor` 在 `node-0x18` |
+| `miscdevice.fops` | `+0x10` | `ldr x8,[x22,#-8]`（`minor=2` 命中后 `ldur x8,[x22,#-8]`） |
+| `fops->owner` | `+0x00` | `ldr x0,[x8]; bl try_module_get`；`cbz x8`（fops 为空）→ `-ENODEV` 路径 |
+| `replace_fops` | — | `str x24,[x19,#0xe0]`（file->private_data）；`str x22,[x19,#0x28]`（file->f_op） |
+| `fops->open` | `+0x60` | `ldr x8,[x22,#0x60]; cbz -> w22=0`（返回 0）；非空才 `blr` |
+| `minor` 来源 | `inode->i_rdev & 0xfffff` | `ldr w8,[x0,#0x4c]; and w21,w8,#0xfffff` |
+| `try_module_get` | `0xffffff80081d7588` | `cbz x0` → true；否则 `ldr [x0]`/`[x0,#0x318]` |
+| `vfs_ioctl` | `0xffffff80082f1220` | `ldr x8,[x0,#0x28]; ldr x8,[x8,#0x48]; cbz` → `mov x19,#-0x19`（`-ENOTTY`） |
+| `mmap_region` | `0xffffff80082a5088` | `ldr x8,[x25,#0x28]; str x25,[x24,#0xa0]; ldr x8,[x8,#0x58]; blr x8`（无空判） |
+
+- 伪造链：`*(misc_list) = W+0x38`（F.list 成为表头第一个节点）→ `open("/dev/ashmem")`
+  → `misc_open` 首次比较 `F.minor == 57` 即命中 → `replace_fops` 把 `file->f_op` 设成
+  `T = W+0x40`、`fops->open == NULL` 返回 0 → 进 VFS 探针。
+- 节点选择 `/dev/ashmem`（10:57）：`crw-rw-rw- root root`，`u:object_r:ashmem_device:s0`；
+  平台策略 `plat_sepolicy.cil` 中 `base_typeattr_196`（= `domain` 去掉
+  `untrusted_app_all/ephemeral_app/isolated_app/mediaprovider`）对 `ashmem_device:chr_file`
+  有 `{ ioctl read write getattr lock append map open }`，`shell` 属于 `domain` 且不在排除集
+  → DAC + SELinux 都放行（`/dev/ion` 是 0644 system，shell 打不开；y7s 用的是 ion，X27 不能照抄）。
+
+## 1.3 触发链：`sched_setattr(tid, SCHED_NORMAL)` → `rt_mutex_adjust_pi`
+
+| 步 | 地址 | 关键指令 / 语义 |
+|---|---|---|
+| 入口 | `0xffffff8008138160` `sched_setattr` → `0xffffff8008138180` `__sched_setscheduler` | `+0x8a0` 处唯一调用 `rt_mutex_adjust_pi` |
+| adjust_pi | `0xffffff800817e270` | 读 `task->pi_blocked_on`(`+0x918`)；若 waiter 存在且 `waiter->prio(130) != task->prio(120)` → 走 chain |
+| 调参 | `0xffffff800817e2d8..e308` | `chain(x0=task, w1=0, x2=0, x3=waiter->lock, x4=0, x5=task)` |
+| chain | `0xffffff800817e320` | `sub sp,#0x80`；`x19=task, x24=lock, x25=waiter, x23=detect(0), x27=top_task(0)` |
+| prio 比较 | `0xffffff800817e3dc` | `ldr w8,[x19,#0xa0]; ldr w9,[x25,#0x40]; cmp; b.ne e41c`（130≠120 → 不 bail） |
+| trylock | `0xffffff800817e41c` | `_raw_spin_trylock(lock)`（`W+0x00`=0 → 成功）→ `e564` |
+| 检查 | `0xffffff800817e56c..e588` | `cmp x24,x22(0)` 不等；`lock->owner(0) != task`；`tbnz w28,#0`（重排队）→ `e604` |
+| top_waiter | `0xffffff800817e604` | `ldr x27,[x24,#0x10]` = leftmost = waiter；`[x27,#0x38]`==lock 校验 |
+| 空树判 | `0xffffff800817e614` | `ldr x8,[x25]; cmp x8,x25`（`[W+0x80]`=pc≠waiter → 非空）→ 擦除 |
+| rb_erase | `0xffffff800817e620` | `bl rb_erase_cached(waiter, lock+8)`；见 §1.1 表（`*(misc_list)=R`、`*(R)=pc`） |
+| 重设 prio | `0xffffff800817e638` | `str w10,[x25,#0x40]`（=`[task+0xa0]`=120）；`str x11,[x25,#0x48]`（`[task+0x450]`） |
+| 重插 | `0xffffff800817e6d4..e6f0` | `stp x8(0),xzr,[x25]`；`str xzr,[x25,#0x10]`；`str x25,[lock+8]`；`bl rb_insert_color_cached(waiter, lock+8, 1)` |
+| rb_insert | `0xffffff80093078f8` | `tbz w2,#0` false → `str x0,[x1,#8]`（leftmost=waiter）；`cbz x9`（parent_color=0）→ `mov w8,#1; str [x0]` |
+| 返回 | `0xffffff800817e6f4..e724` | unlock pi_lock、task refcount--、`lock->owner==0` → `eaf8` → `_raw_spin_unlock_irq(lock)`（`W+0x00` 归 0）→ 返回 0 |
+
+- 自检代码：`src/g3_layout_x27.h` 的 `g3_apply_trigger_model()` / `g3_verify_post()`；
+  CI `Host self-test` 输出 `PASS: X27 G3 layout B (T=W+0x40)` 与 21 个 fops 槽的
+  `zero/nonzero`（红：`poll`/`fsync`/`fasync` 非零；其余全零）。
+
+## 1.4 内核地址 / 栈地址泄露通道清点（只读 adb，shell uid 2000）
+
+| 通道 | 结果 | 备注 |
+|---|---|---|
+| `perf_event_open` | **EACCES** | `perf_event_paranoid=3` → y7s 的 slide/SP 采样路线不可用 |
+| `/proc/kallsyms`、`/proc/sys/kernel/kptr_restrict`、`dmesg_restrict` | Permission denied | SELinux/DAC 均拒 |
+| `/proc/modules`、`/proc/net/{netlink,packet,unix,raw,udp,tcp}` 指针列 | 全部 0 | `kptr_restrict >= 1` 生效 |
+| `/proc/net/ptype` | 仅符号名（`ip_rcv`/`llc_rcv`） | `%ps`，无地址 |
+| `/proc/net/protocols` | module 列显示 `kernel` | 无地址 |
+| `/sys/module/*/sections/*` | Permission denied | 0400 root |
+| `/sys/kernel/debug`、`tracefs` | Permission denied | 已挂载但对 shell 全拒（`printk_formats` 等不可读） |
+| `/proc/timer_list`、`/proc/sched_debug`、`/proc/vmallocinfo`、`/proc/iomem`、`/proc/misc` | Permission denied | — |
+| `/proc/config.gz` | 可读（36021 B） | 仅配置，无地址 |
+| `/proc/self/stack`、`/proc/self/wchan`、`/proc/self/stat`(29/30/35) | 拒绝 / `0` / `0 0 0` | — |
+| pstore | 不存在 | — |
+| `/sys/kernel/notes`、device-tree `kaslr-seed` | Permission denied | — |
+| `/dev/kmsg` | `crw--w---- root system`，打开拒 | — |
+| `logcat -b kernel` | 无 kernel ring（只有 main/system/crash） | logd 未转发内核日志 |
+| `/proc/aed/*`、`/proc/debugdriver/*`、`/proc/pem`、`/proc/vivo_rsc/*`、`/sys/kernel/kme` | Permission denied | OEM 节点全部拒 |
+| `/sys/kernel/vmcoreinfo` | 不存在 | — |
+| `/sys/fs/pstore`、`/proc/pstore` | 不存在 | — |
+
+结论：**本机 shell 侧目前没有找到任何可用的 KASLR slide 或内核栈地址泄露通道**；
+S2（stamp 定位）与 S3/G4 在找到新泄露原语之前无法进行，只有不依赖任何内核指针的
+S1 canary（`src/x27_canary.c`）能上机验证编排与 `-EADDRNOTAVAIL` 拒绝路径。
+
+## 1.5 struct cred 复核（`sizeof == 0xB0`，含 vivo 扩展）
+
+- `cred_init`：`kmem_cache_create(cred_jar, 0xb0, 0, 0x4042000, NULL)` → cred 大小 0xB0。
+- `selinux_cred_prepare`：`ldr x8,[x1,#0x78]; kmemdup(...,0x18)` → `security @0x78`（`task_security_struct` 24 B）。
+- `prepare_creds` / `prepare_kernel_cred`：`user @0x80`、`user_ns @0x88`、`group_info @0x90`；
+  `stp xzr,xzr,[x19,#0x58]; stp xzr,xzr,[x19,#0x68]`（4 个 keyring 置 0）；`strb #1,[x19,#0x50]`（jit_keyring=1）；
+  `str xzr,[x19,#0x78]`（security 置空后走 `security_prepare_creds`）。`memcpy 0xb0`。
+- `put_cred_rcu`：`key_put` @0x58/0x60/0x68/0x70、`groups_free @0x90`、`free_uid @0x80`；
+  `exit_creds`：`add x0,x8,#0x98; call_rcu` → `rcu @0x98..0xA8`。
+- `commit_creds`：读 `user_ns @0x88`（`[x11,#0xc8]`、`[x11,#0xd4]` 两个 `user_namespace` 字段）;
+  不碰 0x98/0xA8。
+- **vivo 扩展 `cred+0xA8`**：`init_cred` 的重定位表里 `+0x80→0xa036ed0`（root_user）、
+  `+0x88→0xa036d18`（init_user_ns）、`+0x90→0xa038518`（init_groups）、
+  **`+0xA8→0xa06ac80`**。`0xa06ac80` 是 `rsc_native_time`（vivo rsc 每 uid 时间桶数组之一）；
+  在 setuid 族系统调用（`0xffffff8008114f84`: `str x8,[x19,#0xa8]; bl commit_creds`）里按新
+  uid 选桶写入（uid==0 → `rsc_native_time`）。伪造 root cred 时 `+0xA8` 必须填
+  `0xa06ac80 + slide`（否则 vivo rsc 记账路径可能解引用 0）。读取该字段的代码尚未定位。
+- `init_cred` 内容（Image）：`usage=4`；uid..fsgid/securebits=0；caps `+0x30/+0x38/+0x40 = 0x3fffffffff`，
+  `+0x28/+0x48=0`；`+0xB0` 起已是下一个全局（`C_A_D`），即 cred 到 `0xA8+8=0xB0` 结束。
+- 伪造 cred 参考值：`usage=0x40000000`、caps 全 `0x3fffffffff`、`security` 指向窗口内
+  `task_security_struct{osid,sid=1}`（`SECINITSID_KERNEL`）、`user/root_user`、`user_ns/init_user_ns`、
+  `group_info/init_groups`、`rcu=0`、`+0xA8=rsc_native_time`。
+
+## 1.6 G4/VFS 侧的静态注意点
+
+- 伪 fd 上 **禁止**：`mmap`（`f_op->mmap` 无空判 → BLR 0）、`poll/select/epoll`
+  （`fops.poll=1`）、`fsync`（`fops.fsync=fake_lock`）；`O_ASYNC` 不能用（`fops.fasync=120`）。
+- 安全：`close(fd)` 安全（`fops.release=0`）；`ioctl` 返回 `-ENOTTY`；`read` 返回 `-EINVAL`。
+- 触发线程在 `sched_setattr` 返回后若再进入内核要注意 `cred+0xA8` 等 vivo 字段（见 §1.5）。
 
 ## 2. 未完成项 / 下一步
 
 1. ~~运行时项 #11、#12~~ 已补测（见上表第 11、12 行）：shell 下 kallsyms/kptr/dmesg 全不可读，perf 被拒。
-2. ~~栈窗几何~~ 已由静态逐帧推导给出（§1.1）；**运行时未验证**——perf 与 pstore 都不可用，
-   S2「stamp 定位读回」目前没有现成手段，只能靠 `src/x27_canary.c`（S1）先验证编排与拒绝路径。
+2. ~~栈窗几何~~ 已由静态逐帧推导给出（§1.1）；**运行时未验证**——perf 与 pstore 都不可用（§1.4 全部泄露通道清点）。
 3. ~~`prepare_kernel_cred` 地址~~ 已定位（见上表 6c/6d/6e）。
-4. 待上机：S1 canary（`src/x27_canary.c`）——EDEADLK ≤32 次 + IPv4 载体 `-1/EADDRNOTAVAIL`，
-   不写 cred、不挂桥、不造内核指针；需单独确认后再上机（可能触发崩溃/重启）。
-5. 后续 LKM 阶段需要与 `4.14.117-perf+` 匹配的内核源码树 + X27 完整 kernel config
+4. ~~G3 槽位表~~ 已定为 layout B（`T=W+0x40`，触发后安全；§1.1/§1.3），host 自检与 canary 已在 CI 通过。
+5. **阻塞项**：KASLR slide 与线程栈基址（= W）在设备上**没有任何已知的 shell 可读泄露通道**
+   （§1.4）。S2 stamp / S3 G4 依赖这两个值，需要先找到新泄露原语（候选：arm64
+   prefetch/缓存侧信道破 KASLR、vivo/msm 驱动 sysfs 节点里的 `%px`/原始地址打印、
+   未暴露给 shell 但 SELinux 可放行的 OEM 节点）。在解决前只能上机跑不依赖内核指针的
+   S1 canary（`src/x27_canary.c`；需单独确认后上机，可能触发崩溃/重启）。
+6. 待上机：S1 canary（`src/x27_canary.c`）——EDEADLK ≤32 次 + IPv4 载体 `-1/EADDRNOTAVAIL`，
+   不写 cred、不挂桥、不造内核指针。
+7. 待查：cred+0xA8（vivo rsc 桶指针）的读取方；RW 别名通道（#9）；LKM 阶段需要与
+   `4.14.117-perf+` 匹配的内核源码树 + X27 完整 kernel config
    （`MODVERSIONS=y`、`MODULE_SIG_FORCE=y`、`MODULE_SIG_SHA512=y` 需处理）。
