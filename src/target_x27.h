@@ -173,7 +173,7 @@
 /* 1. Kernel-address / stack leak: every unprivileged channel probed on the
  *    device is closed (device-x27.md §1.4): perf_event_open EACCES
  *    (paranoid=3), /proc/kallsyms + kptr_restrict + dmesg_restrict denied,
- *    /proc/modules + /proc/net/* pointers zeroed, /sys/module/*/sections/*
+ *    /proc/modules and /proc/net pointers zeroed, sysfs module sections
  *    0400 root, tracefs/debugfs denied, /proc/timer_list root-only, no
  *    pstore, device-tree kaslr-seed denied, /dev/kmsg 0600, wchan/stat 0.
  *    Slide + stack base (W) are therefore UNKNOWN at runtime: S2 stamp and

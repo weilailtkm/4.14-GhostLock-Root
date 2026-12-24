@@ -105,7 +105,7 @@ X27 必须用本表，不能套 Y7s/X70 的常数。
 |---|---|---|
 | `W+0x08` | `waiter` | `fake_lock.waiters.rb_root.rb_node`（重插：`str x25,[x12]`，x12=lock+8） |
 | `W+0x10` | `waiter` | `rb_leftmost`（`rb_insert_color_cached`: `str x0,[x1,#8]`） |
-| `W+0x30` 外 | — | `*(misc_list) = W+0x38`、`*(W+0x38) = misc_list-8`（rb_erase 写父节点/子节点） |
+| 窗口外 | — | `*(misc_list) = W+0x38`、`*(W+0x38) = misc_list-8`（rb_erase 的父/子指针写） |
 | `W+0x80` | `1` | `waiter.tree.parent_color`（RB_BLACK 根） |
 | `W+0x88` | `0` | `waiter.tree.rb_right`（`stp x8,xzr,[x25]`，x8=0） |
 | `W+0x90` | `0` | `waiter.tree.rb_left`（`str xzr,[x25,#0x10]`） |
