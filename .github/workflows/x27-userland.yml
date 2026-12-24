@@ -1,0 +1,43 @@
+name: x27-userland
+
+on:
+  push:
+    branches: [ x27-port ]
+    paths:
+      - 'src/**'
+      - '.github/workflows/x27-userland.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK r27c
+        run: sdkmanager --install "ndk;27.2.12479018"
+      - name: Build X27 userland (aarch64, no -static)
+        run: |
+          set -eux
+          NDK="${ANDROID_SDK_ROOT}/ndk/27.2.12479018"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          OUT=out; mkdir -p "$OUT"
+          FLAGS="--target=aarch64-linux-android24 -O2 -Wall -Wno-unused-function -Wno-unused-variable"
+          SRC="src/t00l.c"
+          if ls src/x27_*.c >/dev/null 2>&1; then SRC="$SRC $(ls src/x27_*.c)"; fi
+          for f in $SRC; do
+            name=$(basename "$f" .c)
+            $CC $FLAGS -o "$OUT/$name" "$f" -ldl -llog || { echo "FAIL $f"; exit 1; }
+          done
+          ls -la "$OUT"
+          for f in "$OUT"/*; do
+            "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "$f" | grep -E 'Class|Machine|Type'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x27-userland
+          path: out/

@@ -1,0 +1,75 @@
+/* target_x27.h — vivo X27 (PD1838, SM6150, Linux 4.14.117-perf+, Android 10)
+ *
+ * Evidence base: docs/reference/device-x27.md (static recon from the device's
+ * own boot.img -> Image -> vmlinux.elf, kallsyms rebuilt).
+ *
+ * Status legend:
+ *   [VERIFIED]  disassembled on this device's vmlinux.elf (address/offset)
+ *   [PENDING]   not measured yet on X27 — do not use until checked
+ */
+#ifndef TARGET_X27_H
+#define TARGET_X27_H
+
+#include <stdint.h>
+
+/* ---- kernel identity ------------------------------------------------- */
+#define X27_KERNEL_RELEASE          "4.14.117-perf+"
+#define X27_KIMAGE_TEXT_BASE_STATIC 0xFFFFFF8008080000ULL /* [VERIFIED] text_offset 0x80000 */
+#define X27_KASLR_SLIDE_ALIGN      0x200000ULL            /* arm64 4.14 default */
+
+/* ---- task_struct offsets --------------------------------------------- */
+#define X27_TASK_CRED_OFF          0x6A0ULL /* [VERIFIED] copy_creds / commit_creds */
+#define X27_TASK_REAL_CRED_OFF     0x850ULL /* [VERIFIED] commit_creds stlr */
+#define X27_TASK_FILES_OFF         0x860ULL /* [VERIFIED] exit_files */
+#define X27_TASK_FILES_LOCK_OFF    0x8F0ULL /* [VERIFIED] exit_files */
+#define X27_RQ_CURR_OFF            0x8F8ULL /* [VERIFIED] __schedule (within rq) */
+
+/* ---- files / fdtable / struct file ----------------------------------- */
+#define X27_FILES_FDT_OFF          0x20ULL  /* [VERIFIED] __alloc_fd */
+#define X27_FILES_LOCK_OFF         0x80ULL  /* [VERIFIED] __alloc_fd: add x19,x0,#0x80 */
+#define X27_FDT_FD_OFF             0x08ULL  /* [VERIFIED] do_dup2 */
+#define X27_FDT_CLOSE_ON_EXEC_OFF  0x10ULL  /* [VERIFIED] do_dup2 */
+#define X27_FDT_OPEN_FDS_OFF       0x18ULL  /* [VERIFIED] do_dup2 / __alloc_fd */
+#define X27_FDT_MAX_FDS_OFF        0x00ULL  /* [VERIFIED] __alloc_fd ldr w25,[x26] */
+#define X27_FILE_MNT_OFF           0x10ULL  /* [VERIFIED] do_dentry_open path */
+#define X27_FILE_DENTRY_OFF        0x18ULL  /* [VERIFIED] do_dentry_open */
+#define X27_FILE_INODE_OFF         0x20ULL  /* [VERIFIED] do_dentry_open str x21,[x19,#0x20] */
+#define X27_FILE_FOP_OFF           0x28ULL  /* [VERIFIED] __fput */
+#define X27_FILE_COUNT_OFF         0x38ULL  /* [VERIFIED] do_dup2 atomic inc */
+#define X27_FOPS_RELEASE_OFF       0x70ULL  /* [VERIFIED] __fput ldr x8,[x8,#0x70] */
+
+/* ---- key functions (addresses) --------------------------------------- */
+/* commit_creds has NO kallsyms entry on this vendor build; located by
+ * disassembly between copy_creds (0x81260d0) and set_security_override. */
+#define X27_COMMIT_CREDS           0xFFFFFF8008126248ULL /* [VERIFIED by code] */
+#define X27_PREPARE_CREDS          0xFFFFFF8008125F08ULL /* [VERIFIED] symbol */
+#define X27_PREPARE_KERNEL_CRED    0ULL                  /* [PENDING] no kallsyms name */
+#define X27_EXIT_FILES             0xFFFFFF80082FFD88ULL
+#define X27___ALLOC_FD             0xFFFFFF80082FFDD8ULL
+#define X27_DO_DUP2                0xFFFFFF8008300B88ULL
+#define X27_DO_DENTRY_OPEN         0xFFFFFF80082D6BC8ULL
+#define X27___FPUT                 0xFFFFFF80082DC820ULL
+#define X27___SCHEDULE             0xFFFFFF8009318190ULL
+#define X27_FIND_TASK_BY_PID_NS    0xFFFFFF8008120DB8ULL
+#define X27_FUTEX_WAIT             0xFFFFFF80081D0D28ULL
+#define X27_FUTEX_LOCK_PI          0xFFFFFF80081D2198ULL
+
+/* ---- pidhash ---------------------------------------------------------- */
+#define X27_PIDHASH_GOLDEN         0x61C8864680B583EBULL /* [VERIFIED] find_task_by_pid_ns */
+#define X27_PID_HASH_PTR           0xFFFFFF800A2A21C8ULL /* [VERIFIED] pid_hash (pointer global) */
+#define X27_PIDHASH_SHIFT          0xFFFFFF800A038314ULL /* [VERIFIED] pidhash_shift */
+
+/* ---- SELinux ---------------------------------------------------------- */
+#define X27_SELINUX_ENABLED        0xFFFFFF8009A50EB8ULL /* [VERIFIED] selinux_is_enabled */
+#define X27_SELINUX_ENFORCING      0xFFFFFF8009A50EBCULL /* [VERIFIED] enforcing_setup */
+
+/* ---- futex ------------------------------------------------------------ */
+#define X27_FUTEX_WAIT_FRAME       0x130ULL /* [VERIFIED] futex_wait sub sp */
+#define X27_FUTEX_LOCK_PI_FRAME    0x180ULL /* [VERIFIED] futex_lock_pi sub sp */
+#define X27_FUTEX_HASHSIZE         0xFFFFFF800A00E180ULL /* [VERIFIED] futex_init store */
+
+/* ---- pending (stage 03 prerequisites) -------------------------------- */
+/* stack-window carrier geometry (adjtimex / do_ip_setsockopt / do_ipv6_setsockopt),
+ * RW alias channel, OEM daemon profile: see device-x27.md §2. */
+
+#endif /* TARGET_X27_H */
