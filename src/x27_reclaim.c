@@ -716,6 +716,7 @@ int main(int argc, char **argv) {
                    (unsigned long long)(now_ms() - t0));
             fflush(stdout);
             int hits = 0, tested = 0;
+            uint64_t g_max1 = 0, g_max2 = 0;
             for (int i = 0; i < nf; i += g_batch_step) {
                 __atomic_store_n(&ps[i].cmd, 1, __ATOMIC_RELEASE);
                 kill(pp[i], SIGUSR1);
@@ -730,6 +731,12 @@ int main(int argc, char **argv) {
                 uint64_t fast = 0, m1 = 0, m2 = 0;
                 int hit = helper_oracle(S, &hitj, &fast, &m1, &m2);
                 tested++;
+                if (ps[i].made != g_oracle_threads || m1 > 5000 || m2 > 5000)
+                    printf("[rc] batch idx=%d made=%d fast=%llu max1=%llu max2=%llu hit=%d j=%d\n",
+                           i, ps[i].made, (unsigned long long)fast,
+                           (unsigned long long)m1, (unsigned long long)m2, hit, hitj);
+                if (m1 > g_max1) g_max1 = m1;
+                if (m2 > g_max2) g_max2 = m2;
                 if (hit) {
                     hits++;
                     printf("[rc] batch HIT idx=%d cpu=%d j=%d fast=%llu max1=%llu max2=%llu t=%llums\n",
@@ -740,8 +747,9 @@ int main(int argc, char **argv) {
                 }
                 __atomic_store_n(&ps[i].done, 1, __ATOMIC_RELEASE);
             }
-            printf("[rc] batch done tested=%d hits=%d t=%llums\n", tested, hits,
-                   (unsigned long long)(now_ms() - t0));
+            printf("[rc] batch done tested=%d hits=%d max1=%llu max2=%llu t=%llums\n",
+                   tested, hits, (unsigned long long)g_max1,
+                   (unsigned long long)g_max2, (unsigned long long)(now_ms() - t0));
             fflush(stdout);
         }
     }
