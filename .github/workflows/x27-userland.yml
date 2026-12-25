@@ -41,6 +41,11 @@ jobs:
           set -eux
           gcc -O2 -Wall -Wextra -I src -o /tmp/x27_ks_host src/x27_ks.c -lpthread
           echo "host link ok (compile/link check only)"
+      - name: Host compile - X27 reclaim (never run on runner)
+        run: |
+          set -eux
+          gcc -O2 -Wall -Wextra -I src -o /tmp/x27_reclaim_host src/x27_reclaim.c -lpthread
+          echo "host link ok (compile/link check only)"
       - name: Build X27 userland (aarch64, no -static)
         run: |
           set -eux
