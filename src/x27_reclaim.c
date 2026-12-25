@@ -437,7 +437,7 @@ int main(int argc, char **argv) {
     memset(o, 0, 4096);
 
     /* ---- 0. helper process: leaks its own mm, serves oracle queries --- */
-    if (g_sweep) {
+    if (g_sweep || g_batch > 0) {
         g_h = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         if (g_h == MAP_FAILED) { printf("[rc] hshm mmap failed\n"); return 1; }
