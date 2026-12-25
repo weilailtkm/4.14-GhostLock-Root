@@ -313,17 +313,17 @@ static int g_batch = 0, g_batch_step = 12, g_batch_spread = 0;
 
 static int get_online_cpus(int *cpus, int max) {
     FILE *f = fopen("/sys/devices/system/cpu/online", "r");
-    int n = 0;
+    int n = 0, raw[32], nraw = 0;
     if (f) {
         char buf[128] = {0};
         if (fgets(buf, sizeof buf, f)) {
             char *p = buf;
-            while (*p && n < max) {
+            while (*p && nraw < 32) {
                 int a = 0, b = 0;
                 if (sscanf(p, "%d-%d", &a, &b) == 2) {
-                    for (int c = a; c <= b && n < max; c++) cpus[n++] = c;
+                    for (int c = a; c <= b && nraw < 32; c++) raw[nraw++] = c;
                 } else if (sscanf(p, "%d", &a) == 1) {
-                    cpus[n++] = a;
+                    raw[nraw++] = a;
                 } else break;
                 p = strchr(p, ',');
                 if (!p) break;
@@ -332,7 +332,16 @@ static int get_online_cpus(int *cpus, int max) {
         }
         fclose(f);
     }
+    /* sysfs can list CPUs that are actually unusable (X27: online=0-5 but
+     * sched_setaffinity(4/5) -> EINVAL, nproc=4).  Keep only usable ones. */
+    for (int i = 0; i < nraw && n < max; i++) {
+        cpu_set_t s;
+        CPU_ZERO(&s);
+        CPU_SET(raw[i], &s);
+        if (sched_setaffinity(0, sizeof s, &s) == 0) cpus[n++] = raw[i];
+    }
     if (!n) { for (int i = 0; i < max; i++) cpus[i] = i; n = max; }
+    pin_cpu(g_parent_cpu);
     return n;
 }
 static int g_probe_idx;
