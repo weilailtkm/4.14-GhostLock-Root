@@ -52,6 +52,7 @@ static int g_do_probe = 0;
 static int g_do_spray = 1;
 static int g_parent_cpu = 3;
 static int g_max_dgrams = 1536;
+static int g_probe_warm = 0;
 
 static int g_bv[RC_MAX_SOCKS][2]; /* burst: exactly 1 dgram each */
 static int g_sv[RC_MAX_SOCKS][2]; /* spray: many dgrams each */
@@ -114,6 +115,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--leak-cpu") && i + 1 < argc) g_cpu = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--parent-cpu") && i + 1 < argc) g_parent_cpu = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max-dgrams") && i + 1 < argc) g_max_dgrams = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--probe-warm") && i + 1 < argc) g_probe_warm = atoi(argv[++i]);
         else {
             printf("usage: %s [--pre-slabs N] [--post-slabs N] [--burst-socks N]"
                    " [--spray-socks N] [--probe] [--no-spray] [--threads N]"
@@ -271,6 +273,41 @@ int main(int argc, char **argv) {
 
     /* ---- 8. optional probe: new mm slab must NOT be S anymore --------- */
     if (g_do_probe) {
+        /* optional warm-up: fork K sleepers so the probe child's mm slab is
+           the (K/36 + 1)-th slab handed out after wave2 */
+        if (g_probe_warm > 0) {
+            pid_t *wp = calloc((size_t)g_probe_warm, sizeof(pid_t));
+            int nw = 0;
+            for (int i = 0; i < g_probe_warm; i++) {
+                pid_t p = fork_sleeper();
+                if (p <= 0) break;
+                wp[nw++] = p;
+            }
+            printf("[rc] probe warm forked=%d t=%llums\n", nw,
+                   (unsigned long long)(now_ms() - t0));
+            fflush(stdout);
+            /* keep them alive while the probe leaks; kill afterwards */
+            struct ks_out *po = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+            if (po != MAP_FAILED) {
+                memset(po, 0, 4096);
+                pid_t pr = fork();
+                if (pr == 0) { ks_worker(po); pin_cpu(g_parent_cpu); _exit(0); }
+                int gw = 0;
+                while (!po->done && gw++ < 180000) usleep(1000);
+                waitpid(pr, NULL, 0);
+                uint64_t pmm = po->mm, pslab = pmm & ~(SLAB_BYTES - 1);
+                printf("[rc] probe(warm=%d) mm=%#llx slab=%#llx done=%d model_ok=%d -> %s\n",
+                       g_probe_warm, (unsigned long long)pmm, (unsigned long long)pslab,
+                       po->done, po->model_ok,
+                       (pmm && pslab == S) ? "S_IS_NEW_MM_SLAB (S was discarded to buddy head!)"
+                                           : "not_S");
+            }
+            kill_reap_all(wp, nw);
+            free(wp);
+            g_probe_warm = 0; /* handled */
+        }
+        if (g_probe_warm == 0) {
         struct ks_out *po = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
                                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         if (po != MAP_FAILED) {
@@ -286,6 +323,7 @@ int main(int argc, char **argv) {
                    po->done, po->model_ok,
                    (pmm && pslab == S) ? "S_STILL_FREE (BAD: spray missed S)"
                                        : "S_CONSUMED (good: new mm slab != S)");
+        }
         }
     }
 
