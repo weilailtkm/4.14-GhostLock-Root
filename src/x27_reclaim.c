@@ -75,8 +75,8 @@ struct hshm {
     volatile uint64_t mm;
     volatile int model_ok;
     volatile int selftest;
-    volatile int st_hit, st_j;
-    volatile uint64_t st_fast, st_max1, st_max2;
+    volatile int st_hit, st_j, st_made;
+    volatile uint64_t st_fast, st_max1, st_max2, st_self1, st_self2;
     volatile int req, resp;
     volatile uint64_t S;
     volatile int hit, hit_j;
@@ -84,7 +84,7 @@ struct hshm {
 };
 static struct hshm *g_h;
 static int g_sweep = 0, g_sweep_rounds = 40, g_sweep_step = 18, g_sweep_jump = 400;
-static int g_oracle_threads = 1024, g_oracle_selftest = 0;
+static int g_oracle_threads = 1024, g_oracle_selftest = 0, g_helper_only = 0;
 
 static uint64_t g_hmm, g_hpage; /* helper-local: H's mm and a mapped page */
 static volatile int g_o_quit, g_o_ready;
@@ -221,9 +221,11 @@ static void helper_main(struct hshm *h) {
             usleep(80000);
             int hj = -1;
             uint64_t tf = 0, m1 = 0, m2 = 0;
+            uint64_t s1 = ks_measure(a1), s2 = ks_measure(a2);
             int hit = oracle_measure_core(g_hmm & ~(SLAB_BYTES - 1), &hj, &tf, &m1, &m2);
             h->st_hit = hit; h->st_j = hj; h->st_fast = tf;
             h->st_max1 = m1; h->st_max2 = m2;
+            h->st_made = made; h->st_self1 = s1; h->st_self2 = s2;
             pile_teardown(a1, a2, tids, made);
             free(tids);
         }
@@ -322,6 +324,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--sweep-jump") && i + 1 < argc) g_sweep_jump = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--oracle-threads") && i + 1 < argc) g_oracle_threads = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--oracle-selftest")) g_oracle_selftest = 1;
+        else if (!strcmp(argv[i], "--helper-only")) g_helper_only = 1;
         else {
             printf("usage: %s [--pre-slabs N] [--post-slabs N] [--burst-socks N]"
                    " [--spray-socks N] [--probe] [--no-spray] [--threads N]"
@@ -371,13 +374,17 @@ int main(int argc, char **argv) {
                __atomic_load_n(&g_h->ready, __ATOMIC_ACQUIRE),
                (unsigned long long)(now_ms() - t0));
         if (g_oracle_selftest)
-            printf("[rc] selftest hit=%d j=%d (expect hit=1 j=%llu) fast=%llu max1=%llu max2=%llu\n",
+            printf("[rc] selftest hit=%d j=%d (expect hit=1 j=%llu) made=%d fast=%llu self1=%llu self2=%llu max1=%llu max2=%llu\n",
                    g_h->st_hit, g_h->st_j,
                    (unsigned long long)((g_h->mm & (SLAB_BYTES - 1)) / MM_STRIDE),
+                   g_h->st_made,
                    (unsigned long long)g_h->st_fast,
+                   (unsigned long long)g_h->st_self1,
+                   (unsigned long long)g_h->st_self2,
                    (unsigned long long)g_h->st_max1,
                    (unsigned long long)g_h->st_max2);
         fflush(stdout);
+        if (g_helper_only) { printf("[rc] helper-only -> exit\n"); return 0; }
         if (!g_h->mm || g_h->model_ok != 1 ||
             !__atomic_load_n(&g_h->ready, __ATOMIC_ACQUIRE)) {
             printf("[rc] helper leak failed -> abort\n");
