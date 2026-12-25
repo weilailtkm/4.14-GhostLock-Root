@@ -306,11 +306,19 @@ struct pshm { volatile int cmd, ready, done, made; };
 static int g_batch = 0, g_batch_step = 12;
 static int g_probe_idx;
 
+static volatile int g_probe_go;
+static void probe_sig(int sig) { (void)sig; g_probe_go = 1; }
+
 static void probe_child(struct pshm *sh) {
     prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
     if (getppid() == 1) _exit(0);
     pin_cpu(g_parent_cpu);
-    while (__atomic_load_n(&sh->cmd, __ATOMIC_ACQUIRE) == 0) usleep(1000);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = probe_sig;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR1, &sa, NULL);
+    while (!g_probe_go) pause();
     uint32_t *a1 = mmap((void *)O_PILE_VA1, 4096, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     uint32_t *a2 = mmap((void *)O_PILE_VA2, 4096, PROT_READ | PROT_WRITE,
@@ -664,10 +672,12 @@ int main(int argc, char **argv) {
         else {
             memset(ps, 0, (size_t)g_batch * sizeof(struct pshm));
             int nf = 0;
+            pid_t *pp = calloc((size_t)g_batch, sizeof(pid_t));
             for (int i = 0; i < g_batch; i++) {
                 pid_t p = fork();
                 if (p == 0) { probe_child(&ps[i]); _exit(0); }
                 if (p < 0) { printf("[rc] batch fork failed at %d errno=%d\n", i, errno); break; }
+                pp[i] = p;
                 nf++;
             }
             printf("[rc] batch forked=%d t=%llums\n", nf,
@@ -676,6 +686,7 @@ int main(int argc, char **argv) {
             int hits = 0, tested = 0;
             for (int i = 0; i < nf; i += g_batch_step) {
                 __atomic_store_n(&ps[i].cmd, 1, __ATOMIC_RELEASE);
+                kill(pp[i], SIGUSR1);
                 int w = 0;
                 while (!__atomic_load_n(&ps[i].ready, __ATOMIC_ACQUIRE) && w++ < 3000)
                     usleep(1000);
