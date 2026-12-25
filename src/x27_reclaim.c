@@ -487,6 +487,13 @@ static void s3_touch_fpu(void) {
     fp = fp * 3.141592653589793 + 0.577215664901532;
     (void)fp;
 }
+static inline void s3_cpu_relax(void) {
+#if defined(__aarch64__)
+    asm volatile("yield" ::: "memory");
+#else
+    asm volatile("pause" ::: "memory");
+#endif
+}
 static void s3_block_signals(void) {
     sigset_t all;
     sigfillset(&all);
@@ -516,7 +523,7 @@ static void *s3_waiter_fn(void *arg) {
     }
     __atomic_store_n(&g_s3_t_ready, 1, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&g_s3_f_started, __ATOMIC_ACQUIRE))
-        asm volatile("yield" ::: "memory");
+        s3_cpu_relax();
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     ts.tv_sec += 2;
@@ -534,7 +541,7 @@ static void *s3_waiter_fn(void *arg) {
     s3_build_stamp(g_s3_lock_addr);
     setsockopt(fd, 0 /*IPPROTO_IP*/, 43 /*MCAST_BLOCK_SOURCE*/, g_s3_stamp, 0x108);
     __atomic_store_n(&g_s3_stamped, 1, __ATOMIC_RELEASE);
-    for (;;) asm volatile("yield" ::: "memory");
+    for (;;) s3_cpu_relax();
     return NULL;
 }
 
@@ -562,7 +569,7 @@ static void *s3_trigger_fn(void *arg) {
     (void)arg;
     pin_cpu(0);
     while (!__atomic_load_n(&g_s3_stamped, __ATOMIC_ACQUIRE))
-        asm volatile("yield" ::: "memory");
+        s3_cpu_relax();
     struct sched_attr_min t;
     memset(&t, 0, sizeof t);
     t.size = sizeof t;
