@@ -28,6 +28,19 @@
 #define X27_TASK_PRIO_OFF          0xA0ULL  /* [VERIFIED] chain: ldr w8,[x19,#0xa0] */
 #define X27_TASK_DL_DEADLINE_OFF   0x450ULL /* [VERIFIED] chain: ldr x11,[x19,#0x450] */
 #define X27_TASK_USAGE_OFF         0x60ULL  /* [VERIFIED] chain: add x8,x19,#0x60 (task refcount) */
+#define X27_TASK_CPU_OFF           0x7CULL  /* [VERIFIED] rt_mutex_setprio: ldr w8,[x20,#0x7c] */
+#define X27_TASK_ON_RQ_OFF         0x9CULL  /* [VERIFIED] rt_mutex_setprio: ldp w28,w9,[x20,#0x9c] */
+#define X27_TASK_NORMAL_PRIO_OFF   0xA8ULL  /* [VERIFIED] rt_mutex_setprio: ldr w25,[x0,#0xa8] */
+#define X27_TASK_SCHED_CLASS_OFF   0xB0ULL  /* [VERIFIED] rt_mutex_setprio: str x8,[x20,#0xb0] */
+#define X27_TASK_PI_WAITERS_OFF    0x900ULL /* [VERIFIED] chain: ldr x12,[x19,#0x900] (rb_root.rb_node) */
+#define X27_TASK_PI_WAITERS_LM_OFF 0x908ULL /* [VERIFIED] chain: ldr x8,[x19,#0x908] (rb_leftmost) */
+#define X27_TASK_PI_TOP_TASK_OFF   0x910ULL /* [VERIFIED] rt_mutex_setprio: str x22,[x20,#0x910] */
+
+/* ---- sched_class tables (link addresses; runtime = link + slide) ------- */
+#define X27_FAIR_SCHED_CLASS       0xFFFFFF800940AA20ULL /* [VERIFIED] symtab */
+#define X27_RT_SCHED_CLASS         0xFFFFFF800940AB98ULL /* [VERIFIED] symtab */
+#define X27_DL_SCHED_CLASS         0xFFFFFF800940AC60ULL /* [VERIFIED] symtab */
+#define X27_IDLE_SCHED_CLASS       0xFFFFFF800940A958ULL /* [VERIFIED] symtab */
 
 /* ---- files / fdtable / struct file ----------------------------------- */
 #define X27_FILES_FDT_OFF          0x20ULL  /* [VERIFIED] __alloc_fd */
