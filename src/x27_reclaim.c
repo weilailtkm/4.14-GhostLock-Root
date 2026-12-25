@@ -69,6 +69,7 @@ static pid_t fork_sleeper(void) {
     if (p == 0) {
         prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
         if (getppid() == 1) _exit(0);
+        pin_cpu(g_parent_cpu); /* exit/free mm on the controlled CPU */
         for (;;) pause();
     }
     return p;
@@ -273,9 +274,14 @@ int main(int argc, char **argv) {
 
     /* ---- 8. optional probe: new mm slab must NOT be S anymore --------- */
     if (g_do_probe) {
+        int did_probe = 0;
         /* optional warm-up: fork K sleepers so the probe child's mm slab is
-           the (K/36 + 1)-th slab handed out after wave2 */
+           the (K/36 + 1)-th slab handed out after wave2.  K must be large
+           enough to burn the active slab's leftover freelist AND all node
+           partial slabs (~34 + 215 objects), otherwise the probe just takes
+           a leftover slot and the test is meaningless. */
         if (g_probe_warm > 0) {
+            did_probe = 1;
             pid_t *wp = calloc((size_t)g_probe_warm, sizeof(pid_t));
             int nw = 0;
             for (int i = 0; i < g_probe_warm; i++) {
@@ -305,9 +311,8 @@ int main(int argc, char **argv) {
             }
             kill_reap_all(wp, nw);
             free(wp);
-            g_probe_warm = 0; /* handled */
         }
-        if (g_probe_warm == 0) {
+        if (!did_probe) {
         struct ks_out *po = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
                                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         if (po != MAP_FAILED) {
