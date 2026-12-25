@@ -627,7 +627,7 @@ static void *s3_waiter_fn(void *arg) {
      * drains need_resched (each return schedules if the flag is set). */
     for (int i = 0; i < g_s3_drain_loops; i++) {
         (void)syscall(__NR_getpid);
-        asm volatile("yield" ::: "memory");
+        s3_cpu_relax();
     }
     s3_build_stamp(g_s3_lock_addr);
     setsockopt(fd, 0 /*IPPROTO_IP*/, 43 /*MCAST_BLOCK_SOURCE*/, g_s3_stamp, 0x108);
