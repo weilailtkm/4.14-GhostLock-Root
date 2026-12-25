@@ -274,6 +274,11 @@ static void ks_worker(struct ks_out *o) {
         _exit(0);
     }
 
+    /* Slow/fast discriminator: X27 t_pile (~60us at 2048 threads) vs
+       t_empty (~1.6us).  Use the midpoint instead of an absolute 50us gate
+       so the verdict tracks the measured pile cost on this device. */
+    uint64_t slow_thr = t_empty + (t_pile > t_empty ? (t_pile - t_empty) / 2 : 10000);
+    printf("[ks] slow_thr=%llu ns\n", (unsigned long long)slow_thr);
     struct ks_hit top[32];
     int topn = 32;
     memset(top, 0, sizeof(top));
@@ -282,8 +287,8 @@ static void ks_worker(struct ks_out *o) {
         size_t off = (size_t)i * KS_PAGE + (((size_t)i * 8u) & (KS_PAGE - 1));
         uint32_t *p = (uint32_t *)(g_arena + off);
         uint64_t ns = ks_measure(p);
-        if (ns > 50000) nslow++;
-        if (ns > 200000) nvery++;
+        if (ns > slow_thr) nslow++;
+        if (ns > 2 * slow_thr) nvery++;
         if (ns > top[topn - 1].ns1) {
             top[topn - 1].addr = (uintptr_t)p;
             top[topn - 1].ns1 = ns;
@@ -306,7 +311,7 @@ static void ks_worker(struct ks_out *o) {
     for (int i = 0; i < topn && ncand < 8; i++) {
         if (!top[i].addr) continue;
         top[i].ns2 = ks_measure((uint32_t *)top[i].addr);
-        if (top[i].ns1 > 50000 && top[i].ns2 < t_dead + 2000)
+        if (top[i].ns1 > slow_thr && top[i].ns2 < t_dead + 2000)
             cand[ncand++] = top[i];
     }
     /* rebuild pile */
@@ -327,7 +332,7 @@ static void ks_worker(struct ks_out *o) {
     int ncons = 0;
     for (int i = 0; i < ncand && ncons < 8; i++) {
         uint64_t ns3 = ks_measure((uint32_t *)cand[i].addr);
-        if (ns3 > 50000) {
+        if (ns3 > slow_thr) {
             cand[i].ns3 = ns3;
             cons[ncons++] = cand[i];
         }
@@ -344,7 +349,7 @@ static void ks_worker(struct ks_out *o) {
     fflush(stdout);
 
     /* High load can quantize timing to 0 -> reject rather than leak garbage. */
-    if (ncons < 5 || t_empty < 100 || t_on < 100 || t_pile < 1000) {
+    if (ncons < 5 || t_empty < 100 || t_on < 100 || t_pile < 4 * t_empty) {
         printf("[ks] REJECT low-timing ncons=%d t_empty=%llu t_pile=%llu t_on=%llu\n",
                ncons, (unsigned long long)t_empty, (unsigned long long)t_pile,
                (unsigned long long)t_on);
@@ -401,9 +406,9 @@ static void ks_worker(struct ks_out *o) {
         }
         int okc = 0, okn = 0;
         for (int i = 0; i < nc; i++)
-            if (ks_measure(predc[i]) > t_on + 3000) okc++;
+            if (ks_measure(predc[i]) > slow_thr) okc++;
         for (int i = 0; i < nn; i++)
-            if (ks_measure(predn[i]) <= t_on + 3000) okn++;
+            if (ks_measure(predn[i]) <= slow_thr) okn++;
         model_ok = (nc && nn && okc * 100 >= nc * 90 && okn * 100 >= nn * 90) ? 1 : 0;
         printf("[ks] predict coll=%d/%d noncoll=%d/%d -> model_ok=%d\n",
                okc, nc, okn, nn, model_ok);
