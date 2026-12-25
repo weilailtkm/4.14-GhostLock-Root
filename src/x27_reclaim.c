@@ -75,8 +75,9 @@ struct hshm {
     volatile uint64_t mm;
     volatile int model_ok;
     volatile int selftest;
-    volatile int st_hit, st_j, st_made;
+    volatile int st_hit, st_j, st_made, st_j1, st_j2;
     volatile uint64_t st_fast, st_max1, st_max2, st_self1, st_self2;
+    volatile uint64_t st_dbg1, st_dbg2, st_dbg3, st_dbg4;
     volatile int req, resp;
     volatile uint64_t S;
     volatile int hit, hit_j;
@@ -229,10 +230,23 @@ static void helper_main(struct hshm *h) {
             int hj = -1;
             uint64_t tf = 0, m1 = 0, m2 = 0;
             uint64_t s1 = ks_measure(a1), s2 = ks_measure(a2);
-            int hit = oracle_measure_core(g_hmm & ~(SLAB_BYTES - 1), &hj, &tf, &m1, &m2);
+            /* direct: measure the bucket-colliding address for the true j */
+            uint64_t S_self = g_hmm & ~(SLAB_BYTES - 1);
+            unsigned tj = (unsigned)((g_hmm & (SLAB_BYTES - 1)) / MM_STRIDE);
+            uint32_t tb1 = ks_hash(g_hmm, O_PILE_VA1), tb2 = ks_hash(g_hmm, O_PILE_VA2);
+            uint32_t cb1 = ks_hash(S_self + tj * MM_STRIDE, O_PILE_VA1);
+            uint32_t cb2 = ks_hash(S_self + tj * MM_STRIDE, O_PILE_VA2);
+            uint64_t da1 = oracle_find(tb1), da2 = oracle_find(tb2);
+            uint64_t d1 = da1 ? ks_measure((uint32_t *)da1) : 0;
+            uint64_t d2 = da2 ? ks_measure((uint32_t *)da2) : 0;
+            h->st_dbg1 = d1; h->st_dbg2 = d2;
+            h->st_dbg3 = (cb1 == tb1) ? 1 : 0;
+            h->st_dbg4 = (cb2 == tb2) ? 1 : 0;
+            int hit = oracle_measure_core(S_self, &hj, &tf, &m1, &m2);
             h->st_hit = hit; h->st_j = hj; h->st_fast = tf;
             h->st_max1 = m1; h->st_max2 = m2;
             h->st_made = made; h->st_self1 = s1; h->st_self2 = s2;
+            h->st_j1 = (int)tj; h->st_j2 = (int)(da1 ? (da1 - g_hpage) : -1);
             pile_teardown(a1, a2, tids, made);
             free(tids);
         }
@@ -390,6 +404,12 @@ int main(int argc, char **argv) {
                    (unsigned long long)g_h->st_self2,
                    (unsigned long long)g_h->st_max1,
                    (unsigned long long)g_h->st_max2);
+        if (g_oracle_selftest)
+            printf("[rc] selftest dbg tj=%d eq1=%llu eq2=%llu d1=%llu d2=%llu da1off=%d\n",
+                   g_h->st_j1, (unsigned long long)g_h->st_dbg3,
+                   (unsigned long long)g_h->st_dbg4,
+                   (unsigned long long)g_h->st_dbg1,
+                   (unsigned long long)g_h->st_dbg2, g_h->st_j2);
         fflush(stdout);
         if (g_helper_only) { printf("[rc] helper-only -> exit\n"); return 0; }
         if (!g_h->mm || g_h->model_ok != 1 ||
