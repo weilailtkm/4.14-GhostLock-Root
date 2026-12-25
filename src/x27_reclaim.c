@@ -197,7 +197,7 @@ static int oracle_measure_core(uint64_t S, int *hit_j, uint64_t *fast_ns,
     }
     if (tf == ~0ull) tf = 1000;
     *fast_ns = tf;
-    uint64_t thr = tf * 4 + 2000;
+    uint64_t thr = tf * 3 + 1500;
     uint64_t max1 = 0, max2 = 0;
     int hit = 0;
     for (unsigned j = 0; j < MM_OBJS; j++) {
