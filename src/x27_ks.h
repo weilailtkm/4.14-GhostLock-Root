@@ -237,7 +237,7 @@ static void ks_worker(struct ks_out *o) {
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (g_pile == MAP_FAILED || g_arena == MAP_FAILED) {
         printf("[ks] mmap failed errno=%d\n", errno);
-        o->mm = 0; o->done = 1; _exit(0);
+        o->mm = 0; o->done = 1; return;
     }
     memset(g_arena, 0, (size_t)ps);
 
@@ -245,7 +245,7 @@ static void ks_worker(struct ks_out *o) {
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 32768);
     pthread_t *tids = calloc(MAX_THREADS, sizeof(*tids));
-    if (!tids) { o->mm = 0; o->done = 1; _exit(0); }
+    if (!tids) { o->mm = 0; o->done = 1; return; }
     g_quit = 0; g_ready = 0;
     unsigned made = 0;
     int nthreads = g_threads > MAX_THREADS ? MAX_THREADS : g_threads;
@@ -273,7 +273,7 @@ static void ks_worker(struct ks_out *o) {
         for (unsigned i = 0; i < made; i++) futex_wake(g_pile, FUTEX_WAKE_PRIVATE, 1);
         for (unsigned i = 0; i < made; i++) pthread_join(tids[i], NULL);
         o->mm = 0; o->model_ok = -1; o->done = 1;
-        _exit(0);
+        return;
     }
 
     /* Slow/fast discriminator: X27 t_pile (~60us at 2048 threads) vs
@@ -356,7 +356,7 @@ static void ks_worker(struct ks_out *o) {
                ncons, (unsigned long long)t_empty, (unsigned long long)t_pile,
                (unsigned long long)t_on);
         o->mm = 0; o->ncons = ncons; o->model_ok = 0; o->done = 1;
-        _exit(0);
+        return;
     }
 
     uint64_t found = 0;
@@ -425,7 +425,7 @@ static void ks_worker(struct ks_out *o) {
            (unsigned long long)(o->mm & ~(SLAB_BYTES - 1)),
            ncons, model_ok);
     fflush(stdout);
-    _exit(0);
+    return;
 }
 
 
