@@ -1354,7 +1354,7 @@ int main(int argc, char **argv) {
             pin_cpu(g_parent_cpu);
             if (kgate) {
                 kgate[0] = 1;
-                while (!kgate[1]) pause();
+                while (!kgate[1]) usleep(1000); /* pause() would never see the write */
             }
             _exit(0);
         }
