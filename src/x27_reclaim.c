@@ -1145,7 +1145,10 @@ static const uint32_t s6_slots[S6_NSLOT] = {
  * checks hit that cached entry and are denied regardless of permissive_map.
  * avc_lookup: slot = (ssid ^ (tsid<<2) ^ (tclass<<4)) & 0x1ff, head at
  * avc_cache + slot*8; zeroing the head makes the next lookup a cache miss
- * and security_compute_av() recomputes with the permissive bit set. */
+ * and security_compute_av() recomputes with the permissive bit set.
+ * tclass for setgroups() on init_cred (user_ns=init_user_ns -> initns=1,
+ * cap<32) is SECCLASS_CAPABILITY=5 (kernel avc table 0xffffff800a09af28
+ * entry 5), NOT 58 (cap_userns).  hash = 1^4^(5<<4) = 85 -> slot 0x2a8. */
 #define S6E_LOCK_SLOT   0x320u   /* free area: RC_MAGIC 0x300..0x310, RC_IDX 0x3F8 */
 #define S6E_CAP_HASH    ((X27_INIT_SID_KERNEL ^ (X27_INIT_SID_KERNEL << 2) ^ \
                           (X27_SECCLASS_CAPABILITY << 4)) & 0x1ffu)
@@ -2516,7 +2519,7 @@ static int s6d_stage(uint64_t S) {
 static int s6e_flush_avc_cap(uint64_t S) {
     uint32_t h = S6E_CAP_HASH;
     uint64_t slot = X27_AVC_SLOTS + g_s6_slide + (uint64_t)h * 8;
-    printf("[s6e] AVC flush cap hash=%u slot=%#llx (pid-src sid=%u tclass=%u) "
+    printf("[s6e] AVC flush cap hash=%u slot=%#llx (pid-src sid=%u capability tclass=%u) "
            "t=%llums\n", h, (unsigned long long)slot,
            (unsigned)X27_INIT_SID_KERNEL, (unsigned)X27_SECCLASS_CAPABILITY,
            (unsigned long long)(now_ms() - g_t0));

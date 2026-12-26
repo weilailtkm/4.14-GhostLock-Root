@@ -176,7 +176,13 @@
  *   hash = (ssid ^ (tsid<<2) ^ (tclass<<4)) & 0x1ff, node at head - 0x28. */
 #define X27_AVC_CACHE              0xFFFFFF800A48EC78ULL /* [VERIFIED] avc_cache (slots[512]) */
 #define X27_AVC_SLOTS              0xFFFFFF800A48EC78ULL
-#define X27_SECCLASS_CAPABILITY    58u                  /* cred_has_capability 0x8454528 */
+#define X27_SECCLASS_CAPABILITY    5u                   /* SECCLASS_CAPABILITY: kernel avc class-name
+                                                           table 0xffffff800a09af28 stride 0x110 (1-based),
+                                                           entry 5 = 'capability' (58 is cap_userns, 59 cap2_userns;
+                                                           cred_has_capability 0x8454528/0x845452c: initns=1
+                                                           cap<32 -> tclass=5, initns=0 -> 58.  Note device
+                                                           /sys/fs/selinux/class/capability/index=4 shows the
+                                                           policy-side value, not the avc tclass!) */
 #define X27_INIT_SID_KERNEL        1u                   /* SECINITSID_KERNEL -> u:r:kernel:s0 */
 /* type values parsed from device /sys/fs/selinux/policy (x27_policy.bin,
  * length-prefixed type symtab records: u32 len, u32 value, 1, 0, name) */
