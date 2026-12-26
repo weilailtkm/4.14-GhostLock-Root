@@ -161,6 +161,20 @@
 /* ---- SELinux ---------------------------------------------------------- */
 #define X27_SELINUX_ENABLED        0xFFFFFF8009A50EB8ULL /* [VERIFIED] selinux_is_enabled */
 #define X27_SELINUX_ENFORCING      0xFFFFFF8009A50EBCULL /* [VERIFIED] enforcing_setup */
+/* policydb in BSS, located from security_compute_av (0xffffff8008462b08):
+ *   adrp x0,0xffffff800a495000; add x0,x0,#0x390 ... (sidtab search)
+ *   adrp x24,0xffffff800a495000; add x24,x24,#0x178  (policydb base)
+ *   add x0,x24,#0x1c0; ldr w1,[ctx,#8](type); bl ebitmap_get_bit
+ * => policydb.permissive_map.node @ +0x1c0, .highbit(u32) @ +0x1c8.
+ * ebitmap node layout (from ebitmap_get_bit 0xffffff8008459b28):
+ *   +0x00 next, +0x08 maps[6] (6*64 bits = window 0x180), +0x38 startbit. */
+#define X27_POLICYDB               0xFFFFFF800A495178ULL /* [VERIFIED] policydb */
+#define X27_PD_PERM_NODE           0xFFFFFF800A495338ULL /* [VERIFIED] &policydb.permissive_map.node */
+#define X27_PD_PERM_HIBIT          0xFFFFFF800A495340ULL /* [VERIFIED] &policydb.permissive_map.highbit */
+/* type values parsed from device /sys/fs/selinux/policy (x27_policy.bin,
+ * length-prefixed type symtab records: u32 len, u32 value, 1, 0, name) */
+#define X27_TYPE_KERNEL            679u  /* [VERIFIED] name "kernel"; initial SID 1 -> u:r:kernel:s0 */
+#define X27_TYPE_SHELL             1054u /* [VERIFIED] name "shell"; /proc/self/attr/current of adb shell */
 
 /* ---- futex ------------------------------------------------------------ */
 #define X27_FUTEX_WAIT_FRAME       0x130ULL /* [VERIFIED] futex_wait sub sp */
