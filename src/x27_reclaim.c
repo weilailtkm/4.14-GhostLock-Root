@@ -1199,6 +1199,7 @@ static int g_s7_fsuid = -1;
 static uint32_t g_s7_capeff0 = 0, g_s7_capeff1 = 0;
 static int g_s7_rq = -2, g_s7_rq_err = 0;
 static int g_s7_suid_ret = -99, g_s7_suid_err = 0;
+static int g_s7_sg_ret[3] = {-99, -99, -99}, g_s7_sg_err[3] = {0, 0, 0};
 static int g_s7_t_search[6], g_s7_t_search_err[6];
 static int g_s7_t_ntree = 0;
 static int32_t g_s7_t_tree[S7_MAX_KEY];
@@ -1343,9 +1344,24 @@ static void s7_t_probes(struct s7_probe_res out[3]) {
     }
 }
 
+/* unambiguous capability probe: setgroups always calls ns_capable(CAP_SETGID)
+ * regardless of whether the uid/gid is unchanged (unlike setuid(0)). */
+static void s7_cap_probe(int slot) {
+    errno = 0;
+    long r = syscall(__NR_setgroups, 0, NULL);
+    int e = errno;
+    if (slot >= 0 && slot < 3) {
+        g_s7_sg_ret[slot] = (int)r;
+        g_s7_sg_err[slot] = (r < 0) ? e : 0;
+    }
+}
+
 static void s7_t_keyprep(void) {
+    /* capability probe BEFORE the first /data open (pre-permissive test) */
+    s7_cap_probe(0);
     /* baseline probes with root creds but WITHOUT fscrypt keys */
     s7_t_probes(g_s7_pre);
+    s7_cap_probe(1);
     errno = 0;
     long j = syscall(__NR_keyctl, 1 /*JOIN_SESSION_KEYRING*/, 0, 0, 0, 0);
     int je = errno;
@@ -1384,8 +1400,11 @@ static void s7_t_keyprep(void) {
             }
         }
     }
-    printf("[s7] T keyprep join=%ld/%d k2=%ld/%d setperm=%ld/%d n=%d t=%llums\n",
-           j, je, k2, k2e, sp, spe, n, (unsigned long long)(now_ms() - g_t0));
+    printf("[s7] T keyprep join=%ld/%d k2=%ld/%d setperm=%ld/%d n=%d "
+           "sgpre=%d/%d sgpost=%d/%d t=%llums\n",
+           j, je, k2, k2e, sp, spe, n,
+           g_s7_sg_ret[0], g_s7_sg_err[0], g_s7_sg_ret[1], g_s7_sg_err[1],
+           (unsigned long long)(now_ms() - g_t0));
     fflush(stdout);
 }
 
@@ -1435,6 +1454,7 @@ static void s7_t_verify(void) {
     long su = syscall(__NR_setuid, 0);
     g_s7_suid_ret = (int)su;
     g_s7_suid_err = (su < 0) ? errno : 0;
+    s7_cap_probe(2);
     {
         static const char *const td[3] = {
             "bf99bb72f48ab5ad", "803049059f042f8d", "9bb69a6a3afad1ab"
@@ -1465,10 +1485,11 @@ static void s7_t_verify(void) {
     g_s7_rq_err = (rq < 0) ? errno : 0;
     s7_t_probes(g_s7_post);
     printf("[s7] T verify uid=%d euid=%d gid=%d fsuid=%d capeff=%08x%08x "
-           "setuid0=%d/%d ctx='%s' sess=%d/%d readn=%d childn=%d t=%llums\n",
+           "setuid0=%d/%d sg2=%d/%d ctx='%s' sess=%d/%d readn=%d childn=%d "
+           "t=%llums\n",
            g_s7_uid, g_s7_euid, g_s7_gid, g_s7_fsuid,
            (unsigned)g_s7_capeff1, (unsigned)g_s7_capeff0,
-           g_s7_suid_ret, g_s7_suid_err,
+           g_s7_suid_ret, g_s7_suid_err, g_s7_sg_ret[2], g_s7_sg_err[2],
            g_s7_ctx, (int)ms, mse, g_s7_t_read_n, g_s7_t_childn,
            (unsigned long long)(now_ms() - g_t0));
     printf("[s7] T tsearch ring=%d/%d logon[bf99]=%d/%d [8030]=%d/%d "
@@ -1900,6 +1921,17 @@ static int s6d_stage(uint64_t S) {
         } else printf("[s6d] W2 peek failed\n");
         fflush(stdout);
     }
+    if (w1 && w1b && w2) {
+        if (s6_peek_fd(g_s6_sfd, buf) == 0) {
+            uint64_t *e = (uint64_t *)(buf + S6D_EBM_OFF);
+            printf("[s6d] EBM dump next=%#llx maps0=%#llx maps5=%#llx "
+                   "startbit=%u\n",
+                   (unsigned long long)e[0], (unsigned long long)e[1],
+                   (unsigned long long)e[6],
+                   (unsigned)*(uint32_t *)(buf + S6D_EBM_OFF + 0x38));
+            fflush(stdout);
+        }
+    }
     printf("[s6d] PERMISSIVE_MAP w1=%d w1b=%d w2=%d node=%#llx next=%#llx "
            "hibit=%#llx t=%llums\n", w1, w1b, w2, (unsigned long long)ebm,
            (unsigned long long)nxt, (unsigned long long)pd_hibit,
@@ -2073,11 +2105,11 @@ static int s7_stage(void) {
         return 2;
     }
     printf("[s7] T verify uid=%d euid=%d gid=%d fsuid=%d capeff=%08x%08x "
-           "setuid0=%d/%d ctx='%s' sess=%d readn=%d childn=%d\n",
+           "setuid0=%d/%d sg2=%d/%d ctx='%s' sess=%d readn=%d childn=%d\n",
            g_s7_uid, g_s7_euid, g_s7_gid, g_s7_fsuid,
            (unsigned)g_s7_capeff1, (unsigned)g_s7_capeff0,
-           g_s7_suid_ret, g_s7_suid_err, g_s7_ctx,
-           g_s7_t_sess, g_s7_t_read_n, g_s7_t_childn);
+           g_s7_suid_ret, g_s7_suid_err, g_s7_sg_ret[2], g_s7_sg_err[2],
+           g_s7_ctx, g_s7_t_sess, g_s7_t_read_n, g_s7_t_childn);
     printf("[s7] T tsearch ring=%d/%d logon[bf99]=%d/%d [8030]=%d/%d "
            "[9bb6]=%d/%d reqkey=%d/%d\n",
            g_s7_t_search[3], g_s7_t_search_err[3],
