@@ -171,6 +171,13 @@
 #define X27_POLICYDB               0xFFFFFF800A495178ULL /* [VERIFIED] policydb */
 #define X27_PD_PERM_NODE           0xFFFFFF800A495338ULL /* [VERIFIED] &policydb.permissive_map.node */
 #define X27_PD_PERM_HIBIT          0xFFFFFF800A495340ULL /* [VERIFIED] &policydb.permissive_map.highbit */
+/* avc cache (from avc_lookup 0xffffff8008449fe0):
+ *   adrp x9,0xffffff800a48e000; add x9,x9,#0xc78 -> slots[512] hlist heads,
+ *   hash = (ssid ^ (tsid<<2) ^ (tclass<<4)) & 0x1ff, node at head - 0x28. */
+#define X27_AVC_CACHE              0xFFFFFF800A48EC78ULL /* [VERIFIED] avc_cache (slots[512]) */
+#define X27_AVC_SLOTS              0xFFFFFF800A48EC78ULL
+#define X27_SECCLASS_CAPABILITY    58u                  /* cred_has_capability 0x8454528 */
+#define X27_INIT_SID_KERNEL        1u                   /* SECINITSID_KERNEL -> u:r:kernel:s0 */
 /* type values parsed from device /sys/fs/selinux/policy (x27_policy.bin,
  * length-prefixed type symtab records: u32 len, u32 value, 1, 0, name) */
 #define X27_TYPE_KERNEL            679u  /* [VERIFIED] name "kernel"; initial SID 1 -> u:r:kernel:s0 */
