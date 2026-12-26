@@ -1377,7 +1377,7 @@ static int s6_oracle(uint64_t S) {
         fflush(stdout);
     }
     int rc = s6_do_round(S, S3O_OLOCK_OFF, S + S3_P_OFF, 0, 0,
-                         S + S3O_OWNER_OFF, 0, NULL);
+                         S + S3O_A_OFF, 0, NULL); /* W->task = A (fake pi task, prio 50) */
     if (rc) { free(buf); return rc; }
     if (g_s6_sfd < 0) {
         g_s6_sfd = s6_find_s_sock(S, X27_TASK_SCHED_CLASS_OFF,
