@@ -44,6 +44,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
 #define SPRAY_LEN       3712
 #define RC_MAGIC_OFF    0x300
@@ -1204,6 +1205,11 @@ static struct s7_probe_res g_s7_pre[3], g_s7_post[3];
 static const char *const g_s7_paths[3] = {
     "/data/system/packages.xml", "/data/data", "/data/misc/vold"
 };
+/* CE/fscrypt proof: head of a regular file under /data/data read before and
+ * after the fscrypt keys are linked into T's session keyring. */
+static struct s7_probe_res g_s7_ce_pre, g_s7_ce_post;
+static char g_s7_ce_pre_path[256], g_s7_ce_post_path[256];
+static int g_s7_ce_pre_plain = 0, g_s7_ce_post_plain = 0;
 #define S7_MAX_TREE 32
 static int g_s7_ntree = 0;
 static int32_t g_s7_tree_ser[S7_MAX_TREE];
@@ -1360,6 +1366,108 @@ static void s7_t_probes(struct s7_probe_res out[3]) {
     }
 }
 
+/* heuristic: does a file head look like plaintext (text or SQLite header)?
+ * Without the fscrypt key a CE file cannot be decrypted/read at all. */
+static int s7_bytes_plain(const uint8_t *b, int n) {
+    if (n <= 0) return 0;
+    if (n >= 15 && memcmp(b, "SQLite format 3", 15) == 0) return 1;
+    int pr = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = b[i];
+        if ((c >= 0x20 && c < 0x7f) || c == '\n' || c == '\r' || c == '\t')
+            pr++;
+    }
+    return pr * 10 >= n * 8;
+}
+
+static int s7_ce_walk(struct s7_probe_res *r, char *pathout, size_t psz,
+                      int *plain, const char *dir, int depth, int *budget) {
+    if (depth > 3 || *budget <= 0) return 0;
+    DIR *d = opendir(dir);
+    if (!d) {
+        if (!r->err) r->err = errno;
+        return 0;
+    }
+    struct dirent *de;
+    int found = 0;
+    while (!found && (de = readdir(d)) != NULL) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        if (--*budget <= 0) break;
+        char fp[512];
+        if (snprintf(fp, sizeof fp, "%s/%s", dir, de->d_name) >=
+            (int)sizeof fp)
+            continue;
+        struct stat st;
+        if (lstat(fp, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            found = s7_ce_walk(r, pathout, psz, plain, fp, depth + 1, budget);
+        } else if (S_ISREG(st.st_mode)) {
+            errno = 0;
+            int fd = open(fp, O_RDONLY | O_CLOEXEC);
+            if (fd < 0) {
+                r->ret = -1;
+                r->err = errno;
+                continue;
+            }
+            uint8_t tb[64];
+            ssize_t n = read(fd, tb, sizeof tb);
+            int re = errno;
+            close(fd);
+            if (n <= 0) {
+                if (n < 0) { r->ret = -1; r->err = re; }
+                continue;
+            }
+            r->ret = 0;
+            r->len = (int)n;
+            *plain = s7_bytes_plain(tb, (int)n);
+            int k = 0;
+            r->buf[0] = 0;
+            for (int j = 0; j < (int)n && j < 32; j++)
+                k += snprintf(r->buf + k, sizeof(r->buf) - (size_t)k, "%02x",
+                              tb[j]);
+            if (pathout && psz) snprintf(pathout, psz, "%s", fp);
+            found = 1;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+/* find the first readable regular file under /data/data and record its head */
+static void s7_t_ce_probe(struct s7_probe_res *r, char *pathout, size_t psz,
+                          int *plain) {
+    memset(r, 0, sizeof *r);
+    r->ret = -1;
+    *plain = 0;
+    if (pathout && psz) pathout[0] = 0;
+    DIR *d = opendir("/data/data");
+    if (!d) { r->err = errno; return; }
+    struct dirent *de;
+    int pkg = 0, last_err = 0, found = 0;
+    while (!found && (de = readdir(d)) != NULL && pkg < 8) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char pdir[320];
+        if (snprintf(pdir, sizeof pdir, "/data/data/%s", de->d_name) >=
+            (int)sizeof pdir)
+            continue;
+        int budget = 48;
+        r->ret = -1;
+        r->err = 0;
+        found = s7_ce_walk(r, pathout, psz, plain, pdir, 0, &budget);
+        if (!found) {
+            if (r->err) last_err = r->err;
+            r->err = 0;
+            r->ret = -1;
+        }
+        pkg++;
+    }
+    closedir(d);
+    if (!found) {
+        r->ret = -1;
+        r->err = last_err ? last_err : ENOENT;
+    }
+}
+
 /* unambiguous capability probe: setgroups always calls ns_capable(CAP_SETGID)
  * regardless of whether the uid/gid is unchanged (unlike setuid(0)). */
 static void s7_cap_probe(int slot) {
@@ -1377,6 +1485,8 @@ static void s7_t_keyprep(void) {
     s7_cap_probe(0);
     /* baseline probes with root creds but WITHOUT fscrypt keys */
     s7_t_probes(g_s7_pre);
+    s7_t_ce_probe(&g_s7_ce_pre, g_s7_ce_pre_path, sizeof g_s7_ce_pre_path,
+                  &g_s7_ce_pre_plain);
     s7_cap_probe(1);
     errno = 0;
     long j = syscall(__NR_keyctl, 1 /*JOIN_SESSION_KEYRING*/, 0, 0, 0, 0);
@@ -1429,7 +1539,9 @@ static void s7_t_verify(void) {
     g_s7_euid = (int)syscall(__NR_geteuid);
     g_s7_gid = (int)syscall(__NR_getgid);
     memset(g_s7_ctx, 0, sizeof g_s7_ctx);
-    int cfd = open("/proc/self/attr/current", O_RDONLY);
+    /* thread-self: T's own SELinux context (T is a thread of the main
+     * process; /proc/self/attr/current reports the thread-group leader) */
+    int cfd = open("/proc/thread-self/attr/current", O_RDONLY);
     if (cfd >= 0) {
         int n = (int)read(cfd, g_s7_ctx, sizeof(g_s7_ctx) - 1);
         if (n > 0) g_s7_ctx[n] = 0;
@@ -1500,6 +1612,8 @@ static void s7_t_verify(void) {
     g_s7_rq = (int)rq;
     g_s7_rq_err = (rq < 0) ? errno : 0;
     s7_t_probes(g_s7_post);
+    s7_t_ce_probe(&g_s7_ce_post, g_s7_ce_post_path, sizeof g_s7_ce_post_path,
+                  &g_s7_ce_post_plain);
     printf("[s7] T verify uid=%d euid=%d gid=%d fsuid=%d capeff=%08x%08x "
            "setuid0=%d/%d sg2=%d/%d ctx='%s' sess=%d/%d readn=%d childn=%d "
            "t=%llums\n",
@@ -1743,66 +1857,91 @@ static void bk_probe(void) {
     }
 }
 
-/* CE/fscrypt functional test: list /data/data and package subdirs; with the
- * fscrypt keys linked into T's session keyring the encrypted names must
- * decrypt to plaintext and files become readable. */
+/* CE/fscrypt functional test: recursively walk the first packages under
+ * /data/data (bounded depth/entries), open regular files (not the dirs
+ * themselves - that used to yield EISDIR), read their head and report
+ * whether the bytes are plaintext.  With the fscrypt keys linked into T's
+ * session keyring the CE files decrypt and names show up in plaintext. */
+struct bk_cstat {
+    int dirs, files, read_ok, read_err, plain, shown;
+};
+
+static void bk_cwalk(const char *dir, int depth, struct bk_cstat *cs) {
+    if (depth > 3 || cs->dirs > 400 || cs->files > 400) return;
+    DIR *d = opendir(dir);
+    if (!d) {
+        if (depth == 0 && cs->shown < 8) {
+            bko("PKG %s opendir_err=%d\n", dir, errno);
+            cs->shown++;
+        }
+        return;
+    }
+    cs->dirs++;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char fp[512];
+        if (snprintf(fp, sizeof fp, "%s/%s", dir, de->d_name) >=
+            (int)sizeof fp)
+            continue;
+        struct stat st;
+        if (lstat(fp, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 3) bk_cwalk(fp, depth + 1, cs);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) continue;
+        cs->files++;
+        if (cs->read_ok + cs->read_err >= 24) continue; /* bound output */
+        errno = 0;
+        int fd = open(fp, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            cs->read_err++;
+            bko("READ %s open_err=%d\n", fp, errno);
+            continue;
+        }
+        uint8_t tb[64];
+        ssize_t n = read(fd, tb, sizeof tb);
+        int re = errno;
+        close(fd);
+        if (n <= 0) {
+            cs->read_err++;
+            bko("READ %s rd=%zd err=%d\n", fp, n, n < 0 ? re : 0);
+            continue;
+        }
+        int pl = s7_bytes_plain(tb, (int)n);
+        cs->read_ok++;
+        if (pl) cs->plain++;
+        bko("READ %s sz=%lld rd=%zd hex=", fp, (long long)st.st_size, n);
+        for (int j = 0; j < (int)n && j < 16; j++) bko("%02x", tb[j]);
+        bko(" %s\n", pl ? "PLAINTEXT" : "BINARY");
+    }
+    closedir(d);
+}
+
 static void bk_ctest(void) {
     DIR *d = opendir("/data/data");
     if (!d) { bko("ERR opendir /data/data errno=%d\n", errno); return; }
+    struct bk_cstat cs;
+    memset(&cs, 0, sizeof cs);
     struct dirent *de;
-    int dirs = 0, shown = 0;
-    while ((de = readdir(d)) != NULL && dirs < 8) {
+    int pkgs = 0;
+    while ((de = readdir(d)) != NULL && pkgs < 8) {
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-        char p[320];
-        snprintf(p, sizeof p, "/data/data/%s", de->d_name);
-        errno = 0;
-        DIR *d2 = opendir(p);
-        if (!d2) {
-            bko("PKG %s opendir_err=%d\n", de->d_name, errno);
-            dirs++;
+        char pdir[320];
+        if (snprintf(pdir, sizeof pdir, "/data/data/%s", de->d_name) >=
+            (int)sizeof pdir)
             continue;
-        }
-        bko("PKG %s:", de->d_name);
-        struct dirent *e2;
-        int cnt = 0;
-        char first[128] = "";
-        while ((e2 = readdir(d2)) != NULL && cnt < 8) {
-            if (!strcmp(e2->d_name, ".") || !strcmp(e2->d_name, ".."))
-                continue;
-            bko(" %s", e2->d_name);
-            if (!first[0])
-                strncpy(first, e2->d_name, sizeof(first) - 1);
-            cnt++;
-        }
-        closedir(d2);
-        bko(" (n=%d)\n", cnt);
-        if (first[0] && shown < 4) {
-            char fp[512];
-            snprintf(fp, sizeof fp, "/data/data/%s/%s", de->d_name, first);
-            errno = 0;
-            int fd = open(fp, O_RDONLY | O_CLOEXEC);
-            if (fd < 0) {
-                bko("  READ %s/%s open_err=%d\n", de->d_name, first, errno);
-            } else {
-                uint8_t tb[32];
-                ssize_t r = read(fd, tb, sizeof tb);
-                int re = errno;
-                close(fd);
-                bko("  READ %s/%s rd=%zd", de->d_name, first, r);
-                if (r < 0) bko(" err=%d", re);
-                else {
-                    bko(" hex=");
-                    for (ssize_t j = 0; j < r && j < 16; j++)
-                        bko("%02x", tb[j]);
-                }
-                bko("\n");
-            }
-            shown++;
-        }
-        dirs++;
+        bko("PKG %s\n", de->d_name);
+        bk_cwalk(pdir, 0, &cs);
+        pkgs++;
     }
     closedir(d);
-    bko("ctest done dirs=%d\n", dirs);
+    int ok = (cs.read_ok > 0 && cs.plain > 0);
+    bko("ctest done pkgs=%d dirs=%d files=%d read_ok=%d read_err=%d "
+        "plain=%d => FSC_%s\n",
+        pkgs, cs.dirs, cs.files, cs.read_ok, cs.read_err, cs.plain,
+        ok ? "DECRYPT_OK" : "DECRYPT_FAIL");
 }
 
 static void bk_forktest(void) {
@@ -1870,8 +2009,9 @@ static void bk_exectest(void) {
     bko("exec fork=%d errno=%d (see /data/local/tmp/exec_child.txt)\n", (int)c, e);
 }
 
-/* generic "exec <sh command...>": child writes stdout/err to BK_EXEC_OUT,
- * then writes __RC to BK_DONE_PATH and parks (never exits). */
+/* generic "exec <sh command...>": child runs sh -c, writes stdout/err to
+ * BK_EXEC_OUT, writes __RC to BK_DONE_PATH and exits.  T reaps finished
+ * children in s7_t_loop (bk_reap), so no zombie/parks accumulate. */
 static void bk_exec_cmd(const char *cmdline) {
     unlink(BK_DONE_PATH);
     errno = 0;
@@ -1886,10 +2026,15 @@ static void bk_exec_cmd(const char *cmdline) {
             if (dup2(fd, 2) < 0) {}
             if (fd > 2) close(fd);
         }
-        char script[4096];
-        snprintf(script, sizeof script,
-                 "%s; echo __RC=$? > %s; while true; do sleep 600; done",
-                 cmdline, BK_DONE_PATH);
+        char script[4608];
+        int sn = snprintf(script, sizeof script,
+                          "%s; echo __RC=$? > %s", cmdline, BK_DONE_PATH);
+        if (sn < 0 || (size_t)sn >= sizeof script) {
+            static const char m[] = "ERR exec cmdline too long\n";
+            if (write(1, m, sizeof m - 1) < 0) {}
+            if (write(2, m, sizeof m - 1) < 0) {}
+            _exit(2);
+        }
         static char *const envp[] = {
             "PATH=/sbin:/system/bin:/system/xbin", NULL
         };
@@ -1900,10 +2045,88 @@ static void bk_exec_cmd(const char *cmdline) {
         int n = snprintf(b, sizeof b, "EXECVE_ERR=%d\n", ee);
         if (write(1, b, (size_t)n) < 0) {}
         if (write(2, b, (size_t)n) < 0) {}
-        for (;;) pause();
+        _exit(127);
     }
-    bko("exec fork=%d errno=%d out=%s done=%s\n", (int)c, e,
-        BK_EXEC_OUT, BK_DONE_PATH);
+    bko("exec fork=%d errno=%d out=%s done=%s (child exits when done)\n",
+        (int)c, e, BK_EXEC_OUT, BK_DONE_PATH);
+}
+
+/* reap any finished children of T (exec / killed forktest/exectest kids) */
+static void bk_reap(void) {
+    int st;
+    pid_t p;
+    while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
+        printf("[bk] reap pid=%d status=%#x t=%llums\n", (int)p, st,
+               (unsigned long long)(now_ms() - g_t0));
+        fflush(stdout);
+    }
+}
+
+static void bk_status_field(const char *buf, const char *key, char *out,
+                            size_t osz, int first_tok) {
+    out[0] = 0;
+    const char *p = strstr(buf, key);
+    if (!p) return;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t') p++;
+    size_t i = 0;
+    while (*p && *p != '\n' && *p != '\r' &&
+           (!first_tok || (*p != ' ' && *p != '\t')) && i + 1 < osz)
+        out[i++] = *p++;
+    out[i] = 0;
+}
+
+/* list processes visible from T: /proc/<pid>/status (name/state/ppid/uid)
+ * + cmdline (NUL-joined args).  Needs root creds + permissive /proc access. */
+static void bk_ps(void) {
+    DIR *d = opendir("/proc");
+    if (!d) { bko("ERR opendir /proc errno=%d\n", errno); return; }
+    bko("self tgid=%d tid=%d kpid=0\n", (int)getpid(),
+        (int)syscall(__NR_gettid));
+    struct dirent *de;
+    int n = 0;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
+        char *endp = NULL;
+        long pid = strtol(de->d_name, &endp, 10);
+        if (!endp || *endp || pid <= 0) continue;
+        if (g_bk_olen > BK_BUF_SZ - 2048 || n >= 200) break;
+        char p[64], st[1024];
+        char name[64] = "", state[8] = "", ppid[16] = "", uid[16] = "";
+        snprintf(p, sizeof p, "/proc/%ld/status", pid);
+        int fd = open(p, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            int r = (int)read(fd, st, sizeof st - 1);
+            close(fd);
+            if (r > 0) {
+                st[r] = 0;
+                bk_status_field(st, "Name:", name, sizeof name, 1);
+                bk_status_field(st, "State:", state, sizeof state, 1);
+                bk_status_field(st, "PPid:", ppid, sizeof ppid, 1);
+                bk_status_field(st, "Uid:", uid, sizeof uid, 1);
+            }
+        }
+        char cmd[256] = "";
+        snprintf(p, sizeof p, "/proc/%ld/cmdline", pid);
+        fd = open(p, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            int r = (int)read(fd, cmd, sizeof cmd - 1);
+            close(fd);
+            if (r > 0) {
+                cmd[r] = 0;
+                for (int i = 0; i < r - 1; i++)
+                    if (cmd[i] == 0) cmd[i] = ' ';
+                while (r > 0 && (cmd[r - 1] == 0 || cmd[r - 1] == '\n'))
+                    cmd[--r] = 0;
+            }
+        }
+        bko("pid=%ld ppid=%s state=%s uid=%s name='%s' cmd='%s'\n", pid,
+            ppid[0] ? ppid : "?", state[0] ? state : "?", uid[0] ? uid : "?",
+            name, cmd);
+        n++;
+    }
+    closedir(d);
+    bko("ps done n=%d\n", n);
 }
 
 static void bk_exec_line(char *line) {
@@ -1931,7 +2154,10 @@ static void bk_exec_line(char *line) {
             char *nl = strchr(ctx, '\n');
             if (nl) *nl = 0;
         }
-        bko("uid=%d euid=%d gid=%d pid=%d tid=%d ctx='%s'\n",
+        /* T is a thread of the main process: getpid() = tgid (main pid),
+         * gettid() = T's tid; kernel task->pid was zeroed for T (HKIP gate)
+         * so kpid=0 is the kernel-side pid of this thread. */
+        bko("uid=%d euid=%d gid=%d tgid=%d tid=%d kpid=0 ctx='%s'\n",
             (int)syscall(__NR_getuid), (int)syscall(__NR_geteuid),
             (int)syscall(__NR_getgid), (int)getpid(),
             (int)syscall(__NR_gettid), ctx);
@@ -2012,6 +2238,25 @@ static void bk_exec_line(char *line) {
         }
     } else if (!strcmp(cmd, "probe")) {
         bk_probe();
+    } else if (!strcmp(cmd, "ps")) {
+        bk_ps();
+    } else if (!strcmp(cmd, "kill")) {
+        bk_next_tok(r, tok, sizeof tok, &rest2);
+        char s[16] = "";
+        bk_next_tok(rest2, s, sizeof s, &rest2);
+        if (!tok[0]) bko("ERR usage: kill <pid> [signal]\n");
+        else {
+            long pid = strtol(tok, NULL, 10);
+            int sig = s[0] ? (int)strtol(s, NULL, 10) : 15;
+            if (pid <= 1 || pid == (long)getpid())
+                bko("ERR refuse pid=%ld (<=1 or self)\n", pid);
+            else {
+                errno = 0;
+                int kr = (int)kill((pid_t)pid, sig);
+                bko("kill pid=%ld sig=%d r=%d errno=%d\n", pid, sig, kr,
+                    kr < 0 ? errno : 0);
+            }
+        }
     } else if (!strcmp(cmd, "ctest") || !strcmp(cmd, "fsc")) {
         bk_ctest();
     } else if (!strcmp(cmd, "forktest")) {
@@ -2023,7 +2268,9 @@ static void bk_exec_line(char *line) {
         else bk_exec_cmd(r);
     } else if (!strcmp(cmd, "help")) {
         bko("cmds: id ls stat cat hex write append writehex mkdir chmod unlink "
-            "rmdir sync set probe ctest forktest exectest exec help\n");
+            "rmdir sync set probe ctest ps kill forktest exectest exec help\n"
+            "exec <cmd> runs sh -c, writes out to %s, __RC to %s, exits\n",
+            BK_EXEC_OUT, BK_DONE_PATH);
     } else {
         bko("ERR unknown cmd '%s'\n", cmd);
     }
@@ -2066,6 +2313,7 @@ static void s7_t_loop(void) {
             __atomic_store_n(&g_s7_verify_done, 1, __ATOMIC_RELEASE);
         } else if (__atomic_load_n(&g_s7_verify_done, __ATOMIC_ACQUIRE)) {
             if (bk_poll()) continue;
+            bk_reap();
         }
         usleep(1000);
     }
@@ -2733,16 +2981,29 @@ static int s7_stage(void) {
         }
     }
     fflush(stdout);
+    printf("[s7] CE pre path='%s' ret=%d/%d len=%d plain=%d | "
+           "post path='%s' ret=%d/%d len=%d plain=%d hex=%s\n",
+           g_s7_ce_pre_path, g_s7_ce_pre.ret, g_s7_ce_pre.err,
+           g_s7_ce_pre.len, g_s7_ce_pre_plain, g_s7_ce_post_path,
+           g_s7_ce_post.ret, g_s7_ce_post.err, g_s7_ce_post.len,
+           g_s7_ce_post_plain, g_s7_ce_post.buf);
+    fflush(stdout);
     int key_ok = (k2 > 0 && any_link && g_s7_t_childn > 0 &&
                   g_s7_uid == 0 && g_s7_euid == 0);
-    /* real proof: T reads /data/data (CE storage) or packages.xml (system) */
-    int fs_ok = (g_s7_post[1].ret == 0 && g_s7_post[1].len > 0) ||
-                (g_s7_post[0].ret == 0 && g_s7_post[0].len > 0);
+    /* real proof: a CE file under /data/data decrypts to plaintext in T after
+     * the fscrypt keys were linked into T's session keyring */
+    int ce_ok = (g_s7_ce_post.ret == 0 && g_s7_ce_post.len > 0 &&
+                 g_s7_ce_post_plain);
+    int fs_ok = ce_ok;
     printf("[s7] KEYRING_%s (k2=%d links=%d tchild=%d) FS_%s "
-           "(pkg pre=%d/%d/%d post=%d/%d/%d data pre=%d/%d post=%d/%d/%d "
-           "vold pre=%d/%d post=%d/%d) t=%llums\n",
+           "(CE pre=%d/%d/%d post=%d/%d/%d plain=%d) "
+           "pkg pre=%d/%d/%d post=%d/%d/%d data pre=%d/%d post=%d/%d/%d "
+           "vold pre=%d/%d post=%d/%d t=%llums\n",
            key_ok ? "OK" : "FAIL", k2, any_link, g_s7_t_childn,
            fs_ok ? "OK" : "FAIL",
+           g_s7_ce_pre.ret, g_s7_ce_pre.err, g_s7_ce_pre.len,
+           g_s7_ce_post.ret, g_s7_ce_post.err, g_s7_ce_post.len,
+           g_s7_ce_post_plain,
            g_s7_pre[0].ret, g_s7_pre[0].err, g_s7_pre[0].len,
            g_s7_post[0].ret, g_s7_post[0].err, g_s7_post[0].len,
            g_s7_pre[1].ret, g_s7_pre[1].err,
@@ -2763,7 +3024,7 @@ static int s7_stage(void) {
         n = bk_send_cmd("ls /data/data\n", ob, sizeof ob, 2000);
         printf("[bk] selftest ls /data/data n=%d:\n%.600s\n", n, n > 0 ? ob : "");
         n = bk_send_cmd("ctest\n", ob, sizeof ob, 4000);
-        printf("[bk] selftest ctest n=%d:\n%.1600s\n", n, n > 0 ? ob : "");
+        printf("[bk] selftest ctest n=%d:\n%.2600s\n", n, n > 0 ? ob : "");
         n = bk_send_cmd("probe\n", ob, sizeof ob, 2000);
         printf("[bk] selftest probe n=%d:\n%.1200s\n", n, n > 0 ? ob : "");
         n = bk_send_cmd("forktest\n", ob, sizeof ob, 2000);
@@ -2773,10 +3034,23 @@ static int s7_stage(void) {
         printf("[bk] selftest exectest n=%d: %s", n, n > 0 ? ob : "");
         if (n <= 0) printf("\n");
         usleep(500000);
-        n = bk_send_cmd("cat /data/local/tmp/exec_child.txt\n", ob, sizeof ob, 2000);
+        n = bk_send_cmd("cat /data/local/tmp/exec_child.txt\n", ob, sizeof ob,
+                        2000);
         printf("[bk] exectest child output n=%d: %s\n", n, n > 0 ? ob : "");
-        n = bk_send_cmd("cat /data/local/tmp/fork_child.txt\n", ob, sizeof ob, 2000);
+        n = bk_send_cmd("cat /data/local/tmp/fork_child.txt\n", ob, sizeof ob,
+                        2000);
         printf("[bk] forktest child output n=%d: %s\n", n, n > 0 ? ob : "");
+        /* exec lifecycle: child exits when done, T reaps it (no parks) */
+        n = bk_send_cmd("exec echo SELFTEST_EXEC_OK; id -u\n", ob, sizeof ob,
+                        2000);
+        printf("[bk] selftest exec n=%d: %s", n, n > 0 ? ob : "");
+        if (n <= 0) printf("\n");
+        usleep(600000);
+        n = bk_send_cmd("cat /data/local/tmp/ghost_tmp\n", ob, sizeof ob, 2000);
+        printf("[bk] selftest exec out n=%d: %s", n, n > 0 ? ob : "");
+        if (n <= 0) printf("\n");
+        n = bk_send_cmd("ps\n", ob, sizeof ob, 2000);
+        printf("[bk] selftest ps n=%d:\n%.1500s\n", n, n > 0 ? ob : "");
         fflush(stdout);
     }
     return 0;
