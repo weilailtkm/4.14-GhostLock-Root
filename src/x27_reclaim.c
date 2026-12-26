@@ -1198,6 +1198,7 @@ static int g_s7_tree_lr[S7_MAX_TREE], g_s7_tree_lre[S7_MAX_TREE];
 static int g_s7_fsuid = -1;
 static uint32_t g_s7_capeff0 = 0, g_s7_capeff1 = 0;
 static int g_s7_rq = -2, g_s7_rq_err = 0;
+static int g_s7_suid_ret = -99, g_s7_suid_err = 0;
 static int g_s7_t_search[6], g_s7_t_search_err[6];
 static int g_s7_t_ntree = 0;
 static int32_t g_s7_t_tree[S7_MAX_KEY];
@@ -1428,6 +1429,12 @@ static void s7_t_verify(void) {
             g_s7_capeff1 = data[3];
         }
     }
+    /* deferred from the waiter thread: now the permissive map is in place,
+     * setuid(0) exercises prepare_creds/HKIP (pid==0) with a fresh avc node */
+    errno = 0;
+    long su = syscall(__NR_setuid, 0);
+    g_s7_suid_ret = (int)su;
+    g_s7_suid_err = (su < 0) ? errno : 0;
     {
         static const char *const td[3] = {
             "bf99bb72f48ab5ad", "803049059f042f8d", "9bb69a6a3afad1ab"
@@ -1458,9 +1465,10 @@ static void s7_t_verify(void) {
     g_s7_rq_err = (rq < 0) ? errno : 0;
     s7_t_probes(g_s7_post);
     printf("[s7] T verify uid=%d euid=%d gid=%d fsuid=%d capeff=%08x%08x "
-           "ctx='%s' sess=%d/%d readn=%d childn=%d t=%llums\n",
+           "setuid0=%d/%d ctx='%s' sess=%d/%d readn=%d childn=%d t=%llums\n",
            g_s7_uid, g_s7_euid, g_s7_gid, g_s7_fsuid,
            (unsigned)g_s7_capeff1, (unsigned)g_s7_capeff0,
+           g_s7_suid_ret, g_s7_suid_err,
            g_s7_ctx, (int)ms, mse, g_s7_t_read_n, g_s7_t_childn,
            (unsigned long long)(now_ms() - g_t0));
     printf("[s7] T tsearch ring=%d/%d logon[bf99]=%d/%d [8030]=%d/%d "
@@ -1552,11 +1560,15 @@ static void *s6_combo_waiter_fn(void *arg) {
     __atomic_store_n(&g_s6_t_euid, (int)re, __ATOMIC_RELAXED);
     long rg = syscall(__NR_getgid);
     __atomic_store_n(&g_s6_t_gid, (int)rg, __ATOMIC_RELAXED);
-    errno = 0;
-    long rs = syscall(__NR_setuid, 0); /* exercises prepare_creds/HKIP (pid==0) */
-    int rse = errno;
-    __atomic_store_n(&g_s6_t_suid_ret, (int)rs, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_s6_t_suid_err, rse, __ATOMIC_RELAXED);
+    /* NOTE: do NOT call setuid(0) here.  While T's cred SID is kernel (679),
+     * any capability check before s6d sets the permissive_map bit goes through
+     * SELinux with enforcing (kernel domain is not permissive yet) and caches
+     * a DENIED avc node for (kernel,kernel,capability); that cached node would
+     * keep denying dac_read_search/dac_override even after stage 6d flips the
+     * permissive map.  The HKIP prepare_creds/setuid test is deferred to
+     * s7_t_verify(), after the map is in place. */
+    g_s6_t_suid_ret = -98;
+    g_s6_t_suid_err = 0;
     __atomic_store_n(&g_s6_t_done, 1, __ATOMIC_RELEASE);
     /* stay alive as the root agent; service stage 7 keyring handoff and
      * (later stages) root broker commands from main */
@@ -2061,9 +2073,10 @@ static int s7_stage(void) {
         return 2;
     }
     printf("[s7] T verify uid=%d euid=%d gid=%d fsuid=%d capeff=%08x%08x "
-           "ctx='%s' sess=%d readn=%d childn=%d\n",
+           "setuid0=%d/%d ctx='%s' sess=%d readn=%d childn=%d\n",
            g_s7_uid, g_s7_euid, g_s7_gid, g_s7_fsuid,
-           (unsigned)g_s7_capeff1, (unsigned)g_s7_capeff0, g_s7_ctx,
+           (unsigned)g_s7_capeff1, (unsigned)g_s7_capeff0,
+           g_s7_suid_ret, g_s7_suid_err, g_s7_ctx,
            g_s7_t_sess, g_s7_t_read_n, g_s7_t_childn);
     printf("[s7] T tsearch ring=%d/%d logon[bf99]=%d/%d [8030]=%d/%d "
            "[9bb6]=%d/%d reqkey=%d/%d\n",
