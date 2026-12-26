@@ -32,6 +32,8 @@
 #define X27_TASK_ON_RQ_OFF         0x9CULL  /* [VERIFIED] rt_mutex_setprio: ldp w28,w9,[x20,#0x9c] */
 #define X27_TASK_NORMAL_PRIO_OFF   0xA8ULL  /* [VERIFIED] rt_mutex_setprio: ldr w25,[x0,#0xa8] */
 #define X27_TASK_SCHED_CLASS_OFF   0xB0ULL  /* [VERIFIED] rt_mutex_setprio: str x8,[x20,#0xb0] */
+#define X27_TASK_PID_OFF           0x668ULL /* [VERIFIED] copy_process: str w8,[x19,#0x668] (pid from struct pid->nr); tgid @0x66c */
+#define X27_TASK_TGID_OFF          0x66CULL /* [VERIFIED] copy_process: str w8,[x19,#0x66c] */
 #define X27_TASK_PI_WAITERS_OFF    0x900ULL /* [VERIFIED] chain: ldr x12,[x19,#0x900] (rb_root.rb_node) */
 #define X27_TASK_PI_WAITERS_LM_OFF 0x908ULL /* [VERIFIED] chain: ldr x8,[x19,#0x908] (rb_leftmost) */
 #define X27_TASK_PI_TOP_TASK_OFF   0x910ULL /* [VERIFIED] rt_mutex_setprio: str x22,[x20,#0x910] */
