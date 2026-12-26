@@ -1054,7 +1054,7 @@ static int stage3_oracle(uint64_t S) {
                            (unsigned long long)cls,
                            (unsigned long long)X27_RT_SCHED_CLASS,
                            (unsigned long long)slide, aligned);
-                if (aligned && slide < 0x80000000ULL) {
+                if (aligned && slide <= 0x1fffe00000ULL) {  /* X27: kaslr_early_init mask 0x1fffe00000 */
                     uint64_t W = lleft ? lleft : phl;
                     printf("[s3o] SLIDE OK: slide=%#llx (%llu MB) W=%#llx\n"
                            "[s3o] derived: init_cred=%#llx init_task=%#llx rsc_native_time=%#llx misc_list=%#llx fair_sched_class=%#llx\n",
